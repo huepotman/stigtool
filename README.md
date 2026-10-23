@@ -5,56 +5,18 @@ It works with STIG Viewer 2.x checklists (`.ckl`) or STIG Viewer 3 checklists (`
 
 **Start it:** double-click `main.py`, or run `python main.py`. Needs Python 3.8 or newer. Nothing else to install.
 
-## Moving the tool to another computer (copy and paste only)
+To check Python is ready, run `python --version` (3.8 or newer) and `python -c "import tkinter"` (no error means
+the GUI library is there). On first start the tool creates `data/`, `input/`, `output/` and `logs/` itself.
 
-You do not need git, email or a zip. The whole program fits in one self-installing Python file.
+## The rule library
 
-**On this computer:**
-1. Run `python make_bundle.py`. It writes `transfer/STIGTOOL_install.py` (about 250 KB of plain text).
-   If your clipboard or remote session cannot paste that much at once, run `python make_bundle.py 40` instead.
-   That gives several parts of about 40 KB each (`STIGTOOL_install_part1_of_7.py`, ...).
-2. Open the file (or each part) in Notepad, press Ctrl+A, then Ctrl+C.
-
-**On the work computer:**
-1. Check Python works: open a Command Prompt and run `python --version` (3.8 or newer) and
-   `python -c "import tkinter"` (no error means the GUI library is there).
-2. Make a folder, e.g. `C:\Tools`. Open Notepad, paste, and save as `C:\Tools\STIGTOOL_install.py`.
-   In the Save dialog choose *Save as type: All files* and *Encoding: UTF-8*, so Notepad does not add `.txt`.
-3. Run it: `python C:\Tools\STIGTOOL_install.py`. With parts, save and run every part, in any order.
-4. It creates `C:\Tools\STIGTOOL\` with every file and folder, checks each file against a fingerprint, and ends with
-   **"All 15 files installed and verified"** (the number can change between versions). If a file shows **BROKEN**,
-   the paste changed it. Paste that part again and re-run it; nothing else is affected.
-5. Start the tool: `python C:\Tools\STIGTOOL\main.py`. It creates `data/`, `input/`, `output/` and `logs/` itself.
-6. Optional: to run the full tests (`python -m unittest discover tests`), save a blank IOS-XE Switch RTR checklist
-   from STIG Viewer 2.x and a blank IOS-XE Switch NDM checklist from STIG Viewer 3 into `tests/fixtures/`, as
-   `ios-xe-switch-rtr.ckl` and `ios-xe-switch-ndm.cklb`. Without them, the checklist tests are skipped.
-
-**Your rules travel with the program.** `rules/stigtool_rules.json` is the rule library: every rule and the
-manual-only list, with author names and edit history removed. It is included in the bundle and the repo.
+`rules/stigtool_rules.json` is the shipped rule library: every rule and the manual-only list, with author names and
+edit history removed.
 - On a **new install with no rules**, the tool loads it automatically on first start.
 - Import your checklists (*Set up and rules > Checklists*) and the rules attach to them by STIG and Vuln ID.
-- Later, use the **Rules** menu, **Export rules...** / **Import rules...**, to move rules between sites or teams. Import only
+- Use the **Rules** menu, **Export rules...** / **Import rules...**, to move rules between sites or teams. Import only
   adds rules that do not exist yet; it never overwrites.
-- Refresh the shipped file before making a new bundle: **Export rules...** to `rules/stigtool_rules.json`.
-
-**Updating later:** make a new bundle, put it *inside* the existing `STIGTOOL` folder and run it. Program files are
-replaced; `data/` (rules, groups, imported checklists, runs) is never touched.
-
-**By hand instead (if you cannot run the installer):** recreate this layout and paste each file into place:
-
-```
-STIGTOOL\
-  main.py
-  make_bundle.py
-  README.md
-  rules\
-    stigtool_rules.json      (the shipped rule library)
-  src\
-    assess.py  checklist.py  collect.py  drafts.py  gui.py  harden.py  rules.py  store.py
-  tests\
-    test_core.py  test_drafts.py  platform_samples.py
-    fixtures\                (optional sample files)
-```
+- To refresh the shipped library, **Export rules...** to `rules/stigtool_rules.json`.
 
 ## Team setup (do this once)
 
@@ -416,3 +378,7 @@ for information.
 | `tests/` | automated tests: `python -m unittest discover tests` |
 
 Back up `data/` to keep your rules and groups.
+
+To run the full tests, save a blank IOS-XE Switch RTR checklist from STIG Viewer 2.x and a blank IOS-XE Switch NDM
+checklist from STIG Viewer 3 into `tests/fixtures/`, as `ios-xe-switch-rtr.ckl` and `ios-xe-switch-ndm.cklb`.
+Without them, the checklist tests are skipped.
