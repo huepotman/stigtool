@@ -1,0 +1,28 @@
+name: tests
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, python: "3.8"}   # the oldest version the tool supports
+          - {os: windows-latest, python: "3.13"}
+          - {os: ubuntu-22.04, python: "3.12"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      STIGTOOL_NEED_GUI: "1"   # fail instead of skipping the window tests
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb tk8.6
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m unittest discover tests
+      - if: runner.os == 'Windows'
+        run: python -m unittest discover tests

@@ -15,14 +15,17 @@ edit history removed.
 - On a **new install with no rules**, the tool loads it automatically on first start.
 - Import your checklists (*Set up and rules > Checklists*) and the rules attach to them by STIG and Vuln ID.
 - Use the **Rules** menu, **Export rules...** / **Import rules...**, to move rules between sites or teams. Import only
-  adds rules that do not exist yet; it never overwrites.
+  adds rules that do not exist yet; it never overwrites. When the file holds *active* rules, it asks whether to keep
+  them active or bring them in as drafts. Exports mask passwords, keys and communities in the test samples; hostnames,
+  IP addresses and descriptions stay, so look through a file before it leaves your organisation.
 - To refresh the shipped library, **Export rules...** to `rules/stigtool_rules.json`.
 
 ## Team setup (do this once)
 
 1. Put the shared data somewhere the whole team can reach, e.g. `\\server\share\stigtool`.
 2. In each person's copy of the tool, create `shared_data_path.txt` next to `main.py` with that path on the first line.
-   `data/`, `input/` and `output/` then live on the share. Logs stay on each PC.
+   `data/`, `input/` and `output/` then live on the share. Logs stay on each PC. If the share cannot be reached, the
+   tool says so and does not start on an empty local folder instead.
 3. In the **Team settings** menu, choose the **checklist output format**, either STIG Viewer 2.x (.ckl) or STIG
    Viewer 3 (.cklb).
    Only that format is written.
@@ -31,7 +34,12 @@ Working at the same time is safe:
 - Each rule and each group is its own file, so people editing different rules never collide.
 - Opening a rule locks it. Anyone else who opens it is told who has it, and can open it read-only.
 - If two people do save the same rule or group, the second person is asked whether to overwrite, or (for rules)
-  to keep both as separate versions. Nothing is lost silently.
+  to keep both as separate versions.
+- Several people can review the same assessment run. Each decision is saved on its own; if a teammate decided the same
+  check while you had it open, you see theirs and choose. For this **everyone must use the same version of the tool**:
+  versions from before December 2026 do not know the separate decisions file.
+- A damaged shared file no longer stops the tool: the bottom bar names it, and the rest keeps working. Team settings
+  have daily copies in `data/backups/`.
 - Press **F5** (or switch tabs) to see teammates' changes. The bottom bar shows where the shared data is and who
   you are signed in as.
 
@@ -51,15 +59,21 @@ The **Assessment** tab is one page with four steps, top to bottom:
 
 1. **Collect:** choose the groups in the **groups** dropdown (it has *All groups* and *None*) and click **Copy
    collection script**. Paste it into SolarWinds *Execute Command
-   Script*, and save the output as a text file in `input/`. Do not remove the `! CMD:` lines.
+   Script*, and save the output as a text file in `input/`. Do not remove the `! CMD:` lines or the last line
+   (`! STIGTOOL END OF SCRIPT`): that line is how the tool knows a device's output was not cut off. **Copy the script
+   again after updating the tool**; output from an older script is still accepted, with a warning.
    *Assessment > Show the last collection script* shows it again, with how many controls each STIG has automated.
 2. **Import:** click **Import SolarWinds output...** and check each device landed in the right group. With many
    devices, use **Find** and **Show** (*Not in a group yet*, *Collection failed or invalid*, or one group), click
    **Select all shown**, then **Change group of the N selected devices...**. The move is remembered for future runs.
-   While devices still need a group, the device list takes half the page.
+   While devices still need a group, the device list takes half the page. When a run is already loaded, the import asks:
+   start a **new run**, start a new run and **bring over the review comments** (each has to be confirmed), or **add to
+   the current run** - for devices that failed the first time; the review decisions stay.
 3. **Review:** the tool *recommends* a result for each check. The list opens on **Needs your decision**: Open and
    Not Reviewed results nobody has looked at yet. Choose *Show: Everything* to see all of them. For each one, type
-   why in **Reviewer comment** and click **Apply**:
+   why in **Reviewer comment** and click **Apply** (the list then moves on to the next one). On a small screen, steps 1-2
+   and the device list are folded away once results are loaded; the buttons at the top right bring them back.
+   With several results selected, *Keep each one's result* is preset: Apply then only writes the comment.
    - **To agree,** keep the result as it is. It then stops counting as "needs your decision".
    - **To change it,** pick another result first. Any change needs a reviewer comment. A change you made but did not **Apply** is kept if you click another result, and the tool warns you
    before writing if anything is still not applied. *Not automated (left as is)* means there is no rule for that
@@ -73,6 +87,7 @@ The **Assessment** tab is one page with four steps, top to bottom:
 
 To open an older run, use *File > Open previous assessment run*. If a rule or group changes after the results were
 made, a yellow **Out of date** bar appears with a **Re-run now** button; re-running keeps your review decisions.
+A decision has to be confirmed again when the recommended result or the STIG's check text changed since it was made.
 Importing a file that is not SolarWinds output is refused and leaves the current results alone.
 
 ## Setting up (Set up and rules)
@@ -93,12 +108,17 @@ Importing a file that is not SolarWinds output is refused and leaves the current
      Look in / Passes if it*), joined by **AND** (the ALL setting) or **OR** (ANY). Click a card to select it,
      double-click to edit it. For rules with many conditions, tick **Compact** for one line per condition. In the
      condition window, **Start from an example** fills in common patterns (a line must / must not be there, every
-     `line vty` section, every access port, a number at most N, at least N lines). Paste real device output on the
+     `line vty` section, every access port, a number at most N, at least N lines, a drift check). Paste real device output on the
      right and the tool colours what it matched (green), what is wrong (red), and which sections it checked (blue).
      Save at least one sample that should pass and one that should fail as **tests**. The line next to **Save rule**
      says what is still missing; when everything passes it shows **Activate and save**. Shortcuts: Ctrl+S saves,
      Enter / Delete on a condition card edits / removes it.
    - or click **Manual only** if the check cannot be answered from show output.
+
+   **Drift checks:** the condition *has EXACTLY these lines* compares a section (or a whole output) with a baseline you
+   paste or copy from the sample. The result lists every line that is missing and every line that is extra. Order does
+   not matter unless you tick it. Start a line with `re:` to give a pattern for a line that differs per device, e.g.
+   `re:^description`. To check a number of neighbors, use *has a number of matching lines* instead.
 
    **Try drafts on real output** (Rules menu; the button on the Rules tab only shows while there are drafts)
    turns the starter drafts into tested, active rules, all in one window:
@@ -307,7 +327,18 @@ and `..._IMPACTFUL.txt`, so the safe changes can go out on their own. There are 
 - **From the current assessment run:** one script pair per device, containing only that device's Open controls.
   Interface-level fixes are written under the exact interfaces that failed (e.g. `interface GigabitEthernet1/0/14` /
   `storm-control broadcast level ...`).
-- **Baseline:** one script pair for the whole group with every reviewed fix (interfaces left as `<INTERFACE>`).
+- **Baseline:** one script pair for the whole group with every reviewed fix. Fixes that repeat per port need an
+  assessment run, so they are not in it.
+
+**A fix that cannot be complete is left out**, whole, and listed with the reason and its commands in a file ending in
+`_NOT_INCLUDED.txt` (all comments, so it is safe if someone does paste it):
+- a site value it uses is not set (**Set the missing site values...** opens them);
+- it still has a `<PLACEHOLDER>` of any kind, or a per-port fix found no port to go under;
+- DHCP snooping or ARP inspection, when no trusted uplink is known: turning it on would cut the switch off;
+- login changes (AAA, SSH, vty): all of a device's login fixes go in together, or none do.
+
+Scripts from a run change the ports as they were when the output was collected. The tool asks before using output that
+is a week old or older.
 
 Boxes that hold device config (fix commands, show commands, sample output, scripts) wrap long lines, but the
 wrapped part is indented under its line and every other line is shaded, so one command always reads as one
@@ -322,8 +353,7 @@ anyone with the shared data can read them. Fix commands that held the full banne
 `<DOD_BANNER>` automatically; a reviewed fix stays reviewed.
 
 In fix commands:
-- `<SOMETHING>` is a site value. Values the team has set are filled in; every other one is listed at the top of the
-  script under **EDIT BEFORE USE**.
+- `<SOMETHING>` is a site value. Values the team has set are filled in; a fix with one that is not set is left out.
 - `{each failing section}` on its own line, followed by indented commands, repeats those commands under every failing
   interface / section.
 - Lines starting with `!` are comments.
@@ -346,7 +376,8 @@ for information.
 
 ## Rules the tool always follows
 
-- Missing output, failed connections and `% Invalid input` responses are **never** a pass. They give Not Reviewed.
+- Missing output, failed connections, `% Invalid input` responses, and configurations that are cut off or have lost
+  their indentation are **never** a pass. They give Not Reviewed.
   Empty output from a command that ran *is* evidence (e.g. `show run | include ip http server` printing nothing).
 - Group result = the worst device: any Not Reviewed -> Not Reviewed, else any Open -> Open, else all N/A -> N/A,
   else Not a Finding. `finding_details` lists which devices failed and why.
@@ -362,7 +393,10 @@ for information.
 - Only **status**, **finding details** and **comments** are changed in the checklist. Every output is checked
   against its template (`preservation_validation_report.txt`). A failing file is renamed `*.FAILED_VALIDATION`.
 - Controls with no rule keep whatever the template says, unless the reviewer sets a result.
-- If anything is still Not Reviewed, the package folder ends in `_REVIEW_REQUIRED`.
+- If anything is still Not Reviewed or has to be confirmed again, the package folder ends in `_REVIEW_REQUIRED`.
+- Passwords, keys and communities are masked in checklists, packages and AI prompts. A package holds the output of its
+  own group's devices only. The untouched originals stay in `data/evidence/`: **that folder holds your devices' real
+  secrets, so limit who can open the share.**
 
 ## Folders
 
@@ -372,13 +406,16 @@ for information.
 | `data/rules/`, `data/groups/` | one file per rule / group |
 | `data/settings.json` | team settings: output format, manual-only controls, device moves, known devices |
 | `data/templates/` | imported checklist files (read-only) and their catalogs, every release kept |
-| `data/runs/`, `data/evidence/` | assessment runs with reviewer decisions; untouched copies of SolarWinds files |
+| `data/runs/` | assessment runs; the reviewers' decisions on them are in `decisions/` |
+| `data/evidence/` | untouched copies of SolarWinds files (with the devices' real secrets) |
+| `data/backups/` | daily copies of the team settings |
 | `input/`, `output/` | SolarWinds files in; scripts and checklist packages out |
 | `logs/` | `stigtool.log` for troubleshooting (local to each PC) |
 | `tests/` | automated tests: `python -m unittest discover tests` |
 
 Back up `data/` to keep your rules and groups.
 
-To run the full tests, save a blank IOS-XE Switch RTR checklist from STIG Viewer 2.x and a blank IOS-XE Switch NDM
-checklist from STIG Viewer 3 into `tests/fixtures/`, as `ios-xe-switch-rtr.ckl` and `ios-xe-switch-ndm.cklb`.
-Without them, the checklist tests are skipped.
+The tests need no extra files. The ones for the windows need a screen; on Linux without one, use
+`xvfb-run python3 -m unittest discover tests`. They open every dialog at several screen sizes and display scalings and
+check that its buttons can be seen, so run them after changing a dialog. Size new windows with `size_window` /
+`show_modal` and put their buttons down with `pin_bottom` (in `src/gui.py`).

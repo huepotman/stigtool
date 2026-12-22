@@ -32,7 +32,8 @@ def main():
         logging.basicConfig(filename=store.paths.logs / "stigtool.log", level=logging.INFO,
                             format="%(asctime)s %(levelname)s %(message)s")
     except Exception as e:
-        show_error("Startup failed", f"Could not create the project folders next to main.py:\n{e}")
+        what = getattr(getattr(sys.modules.get("store"), "paths", None), "problem", "")
+        show_error("Startup failed", what or f"Could not use the data folders:\n{e}")
         return 1
     try:
         import gui
