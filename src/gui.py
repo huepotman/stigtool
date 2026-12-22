@@ -1,4 +1,4 @@
-"""Tkinter user interface, in two modes (switch at the top):
+"""Tkinter user interface. The sidebar picks the page (how it all looks: look.py):
 
   Run an assessment   Assessment (collect -> import -> review -> write checklists), Hardening scripts
   Set up and rules    Checklists (import CKL / CKLB), Rules (build and test a rule per control), Device groups,
@@ -6,7 +6,6 @@
 
 Less common actions live in the menu bar, in "More..." buttons and on right-click.
 """
-import base64
 import contextlib
 import copy
 import difflib
@@ -14,14 +13,12 @@ import fnmatch
 import json
 import os
 import re
-import struct
 import time
 import tkinter as tk
 import zlib
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 from pathlib import Path
-from tkinter.scrolledtext import ScrolledText
 
 import assess
 import checklist
@@ -32,117 +29,14 @@ import llm_handoff
 import rules as engine
 import store
 from checklist import LABEL_TO_STATUS, STATUS_LABELS, STATUSES
+from look import (ACCENT, BAD, BAD_BG, BORDER, GOOD, GOOD_BG, GROUP_BG, HEADING, HIGHLIGHT, INFO_BG, INK, MONO, MUTED,
+                  NOTE_BG, OTHER, QUIET_BG, RESULT_COLOR, STATE_ROW, STATUS_ROW, STRIPE, STRONG, SUBGROUP_BG,
+                  SUBTITLE, ScrolledText, TITLE, UI_FONT, WARN, WARN_BG, apply_theme, draw_marker, framed, icon, text_scale)
 
-# ---------------------------------------------------------------- design: every colour and font of the tool
-
-UI_FONT, STRONG = ("Segoe UI", 10), ("Segoe UI Semibold", 10)
-SUBTITLE, TITLE = ("Segoe UI Semibold", 11), ("Segoe UI Semibold", 13)
-MONO = ("Consolas", 10)
-ACCENT, ACCENT_HOVER, ACCENT_PRESSED = "#0067c0", "#1975c5", "#004e8c"
-INK, MUTED, HEADING = "#1f1f1f", "#5a5f66", "#1b4f8a"  # text, less important text, headings
-GOOD, BAD, WARN, OTHER = "#1b7a1b", "#b00020", "#8a5200", "#6b3fa0"
-GOOD_BG, BAD_BG, WARN_BG = "#e3f4e1", "#fde3e5", "#fff4ce"
-NOTE_BG, INFO_BG, QUIET_BG = "#d6e6fa", "#eaf3fc", "#f3f3f3"
-GROUP_BG, SUBGROUP_BG, STRIPE, BORDER = "#e8eef6", "#f3f6fa", "#f5f7fa", "#c9ced6"
-
-HIGHLIGHT = {"match": "#b9f0b4", "problem": "#ffb3b3", "section": "#cfe2ff", "skipped": "#e4e4e4"}
-# The marker in front of a row (see draw_marker): a different shape for each meaning, not only a different colour
-STATUS_ROW = {"open": "bad", "not_a_finding": "good", "not_applicable": "none", "not_reviewed": "warn", "manual": "empty",
-              "changed": "changed", "expected": "expected", "again": "warn"}
-STATE_ROW = {"Needs rule": "empty", "Draft": "draft", "Active": "good", "STIG changed - review": "warn",
-             "Manual only": "none"}
-RESULT_COLOR = {"not_a_finding": GOOD, "open": BAD, "not_applicable": MUTED, "not_reviewed": WARN}
 RULE_STATES = ["draft", "active", "retired"]
 SHORT = {"not_a_finding": "NaF", "open": "Open", "not_applicable": "N/A", "not_reviewed": "NR"}
 FORMAT_SHORT = {"ckl": ".ckl (Viewer 2.x)", "cklb": ".cklb (Viewer 3)"}
 OUTCOMES = {"Open": "open", "Not Applicable": "not_applicable", "Not a Finding": "not_a_finding"}
-
-
-# ---------------------------------------------------------------- look and feel
-
-def apply_theme(root):
-    """A clean, current Windows look using only the built-in themes: Segoe UI 10, roomier lists, flat text boxes
-    with a blue focus line, blue 'Accent.TButton' primary buttons and a two-part 'Mode' switch."""
-    style = ttk.Style(root)
-    if "vista" in style.theme_names():
-        style.theme_use("vista")
-    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkCaptionFont", "TkIconFont", "TkTooltipFont"):
-        try:
-            tkfont.nametofont(name).configure(family=UI_FONT[0], size=UI_FONT[1])
-        except tk.TclError:
-            pass
-    tkfont.nametofont("TkHeadingFont").configure(family="Segoe UI Semibold", size=UI_FONT[1])
-    line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
-    style.configure("Treeview", rowheight=line + 10, font=UI_FONT)
-    style.configure("Treeview.Heading", font=STRONG, padding=(4, 4))
-    style.configure("TButton", padding=(6, 3))
-    style.configure("Big.TLabel", font=TITLE)
-    style.configure("TLabelframe.Label", font=STRONG, foreground=HEADING)
-    style.configure("TNotebook.Tab", padding=(12, 4))
-
-    style.configure("Treeview", background="white", fieldbackground="white", foreground=INK)
-    # Tk 8.6.9 (Python 3.8) ignores the colours of rows unless this entry of the theme goes
-    for option in ("foreground", "background"):
-        style.map("Treeview", **{option: [e for e in style.map("Treeview", query_opt=option)
-                                          if tuple(e[:2]) != ("!disabled", "!selected")]})
-    # a flat list with markers: no room kept for the arrows that open and close rows
-    style.layout("Marked.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
-        ("Treeitem.image", {"side": "left", "sticky": ""}), ("Treeitem.text", {"sticky": "nswe"})]})])
-    style.configure("Marked.Treeview.Item", padding=(6, 0, 0, 0))
-    ring = [("Toolbutton.border", {"sticky": "nswe", "children": [("Button.focus", {"sticky": "nswe", "children": [
-        ("Toolbutton.padding", {"sticky": "nswe", "children": [("Toolbutton.label", {"sticky": "nswe"})]})]})]})]
-    style.layout("Step.Toolbutton", ring)
-    style.layout("Link.Toolbutton", ring)
-    style.configure("Step.Toolbutton", padding=(6, 4), font=UI_FONT, foreground=MUTED)
-    style.configure("Now.Step.Toolbutton", font=STRONG, foreground=HEADING)
-    style.configure("Link.Toolbutton", padding=(4, 0), foreground=HEADING, background=INFO_BG)
-
-    # Colours need elements from the 'clam' theme; the native Windows ones ignore them.
-    def borrow(prefix, parts):
-        for part in parts:
-            try:
-                style.element_create(f"{prefix}.{part}", "from", "clam")
-            except tk.TclError:
-                pass  # already created
-    borrow("Accent", ["Button.border", "Button.focus", "Button.padding", "Button.label"])
-    style.layout("Accent.TButton", [("Accent.Button.border", {"sticky": "nswe", "border": "1", "children": [
-        ("Accent.Button.focus", {"sticky": "nswe", "children": [
-            ("Accent.Button.padding", {"sticky": "nswe", "children": [
-                ("Accent.Button.label", {"sticky": "nswe"})]})]})]})])
-    style.configure("Accent.TButton", background=ACCENT, foreground="white", bordercolor=ACCENT_PRESSED,
-                    lightcolor=ACCENT_HOVER, darkcolor=ACCENT_PRESSED, focuscolor="white", padding=(10, 4),
-                    font=STRONG)
-    style.map("Accent.TButton", background=[("disabled", "#a9c7e6"), ("pressed", ACCENT_PRESSED),
-                                            ("active", ACCENT_HOVER)],
-              foreground=[("disabled", QUIET_BG)])
-    borrow("Mode", ["Toolbutton.border", "Button.focus", "Toolbutton.padding", "Toolbutton.label"])
-    style.layout("Mode.Toolbutton", [("Mode.Toolbutton.border", {"sticky": "nswe", "children": [
-        ("Mode.Button.focus", {"sticky": "nswe", "children": [
-            ("Mode.Toolbutton.padding", {"sticky": "nswe", "children": [
-                ("Mode.Toolbutton.label", {"sticky": "nswe"})]})]})]})])
-    style.configure("Mode.Toolbutton", background="#e6e6e6", foreground=INK, bordercolor=BORDER,
-                    lightcolor="#e6e6e6", darkcolor="#e6e6e6", padding=(14, 5), font=STRONG)
-    style.map("Mode.Toolbutton", background=[("selected", ACCENT), ("active", "#d6d6d6")],
-              foreground=[("selected", "white")], lightcolor=[("selected", ACCENT)],
-              darkcolor=[("selected", ACCENT)], focuscolor=[("selected", "white")])
-
-    # Keyboard: Enter presses the button that has the focus; Tab leaves a text box instead of typing a tab
-    root.bind_class("TButton", "<Return>", lambda e: (e.widget.invoke(), "break")[-1])
-    root.bind_class("Text", "<Tab>", lambda e: (e.widget.tk_focusNext().focus_set(), "break")[-1])
-    for back in ("<Shift-Tab>", "<ISO_Left_Tab>"):
-        try:
-            root.bind_class("Text", back, lambda e: (e.widget.tk_focusPrev().focus_set(), "break")[-1])
-        except tk.TclError:
-            pass  # a key only Linux has
-
-    # classic Tk widgets (text boxes, lists, menus): flat, thin border, blue line while typing
-    for opt, value in (("*Text.relief", "flat"), ("*Text.borderWidth", 0), ("*Text.highlightThickness", 1),
-                       ("*Text.highlightBackground", BORDER), ("*Text.highlightColor", ACCENT),
-                       ("*Text.selectBackground", "#cce4f7"), ("*Text.selectForeground", "#000000"),
-                       ("*Text.insertWidth", 2), ("*Listbox.relief", "flat"),
-                       ("*Listbox.highlightThickness", 1), ("*Listbox.highlightBackground", BORDER),
-                       ("*Listbox.highlightColor", ACCENT), ("*Menu.font", UI_FONT)):
-        root.option_add(opt, value)
 
 
 # ---------------------------------------------------------------- small helpers
@@ -242,10 +136,10 @@ class Tips:
 
     def __init__(self, root):
         self.root, self.job, self.window, self.about = root, None, None, None
-        for kind in ("TButton", "TMenubutton", "TCombobox"):
+        for kind in ("TButton", "TMenubutton", "TCombobox", "TRadiobutton"):
             root.bind_class(kind, "<Enter>", self.on_widget, add="+")
         root.bind_class("Treeview", "<Motion>", self.on_cell, add="+")
-        for kind in ("TButton", "TMenubutton", "TCombobox", "Treeview"):
+        for kind in ("TButton", "TMenubutton", "TCombobox", "TRadiobutton", "Treeview"):
             for event in ("<Leave>", "<Destroy>"):
                 root.bind_class(kind, event, self.hide, add="+")
         for event in ("<ButtonPress>", "<KeyPress>", "<MouseWheel>", "<FocusOut>"):
@@ -427,9 +321,9 @@ def enable_sorting(tree):
 def make_tree(parent, columns, height=10, selectmode="browse", tree_column=None):
     """columns: [(id, heading, width)]. tree_column=(heading, width) adds a first column with open / close arrows
     for rows that have rows under them. Returns (frame, tree)."""
-    frame = ttk.Frame(parent)
-    tree = ttk.Treeview(frame, columns=[c[0] for c in columns], show="tree headings" if tree_column else "headings",
-                        height=height, selectmode=selectmode)
+    frame, tree = framed(parent, lambda f: ttk.Treeview(
+        f, columns=[c[0] for c in columns], show="tree headings" if tree_column else "headings", height=height,
+        selectmode=selectmode))
     heading_font = tkfont.nametofont("TkHeadingFont")
     # widths are given for a 96-dpi screen; grow them with the text on a scaled (high-dpi) one
     scale = max(1.0, float(tree.tk.call("tk", "scaling")) / (96 / 72))
@@ -513,59 +407,6 @@ def focus_first(tree):
     """The arrow keys work as soon as the list has the keyboard."""
     if not tree.focus() and tree.get_children():
         tree.focus(tree.get_children()[0])
-
-
-def draw_marker(widget, kind, gap=0):
-    """A small round marker as an image (gap: empty space after it). Drawn here, with smooth edges, so no picture
-    files are needed."""
-    root = widget._root()
-    if not hasattr(root, "markers"):
-        root.markers = {}
-    if (kind, gap) in root.markers:
-        return root.markers[kind, gap]
-    colour, filled, strokes = {
-        "good": (GOOD, True, [(.29, .52, .44, .67), (.44, .67, .72, .35)]),       # tick
-        "bad": (BAD, True, [(.33, .33, .67, .67), (.67, .33, .33, .67)]),         # cross
-        "warn": ("#b86e00", True, [(.5, .25, .5, .55), (.5, .74, .5, .75)]),      # exclamation mark
-        "none": ("#7a8088", True, [(.3, .5, .7, .5)]),                            # dash
-        "changed": (OTHER, True, [(.5, .3, .5, .7), (.3, .5, .7, .5)]),           # plus
-        "expected": (BAD, False, [(.36, .36, .64, .64), (.64, .36, .36, .64)]),   # cross in a ring
-        "draft": (ACCENT, False, [(.4, .5, .6, .5), (.5, .4, .5, .6)]),        # dot in a ring
-        "empty": ("#6b727b", False, []),                                          # ring
-        "blank": ("#ffffff", None, []),                                           # keeps names lined up
-        "now": (ACCENT, True, [(.42, .3, .62, .5), (.62, .5, .42, .7)]),          # arrow
-    }[kind]
-    size, fine = int(round(15 * text_scale(widget))), 4
-    rgb = bytes(int(colour[k:k + 2], 16) for k in (1, 3, 5))
-
-    def near(x, y, line):
-        x1, y1, x2, y2 = line
-        dx, dy = x2 - x1, y2 - y1
-        s = max(0, min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)))
-        return (x - x1 - s * dx) ** 2 + (y - y1 - s * dy) ** 2 < .066 ** 2
-    data = b""
-    for row in range(size):
-        data += b"\0"
-        for col in range(size):
-            shape = mark = 0
-            for a in range(fine):
-                for b in range(fine):
-                    x, y = (col + (b + .5) / fine) / size, (row + (a + .5) / fine) / size
-                    away = ((x - .5) ** 2 + (y - .5) ** 2) ** .5
-                    if away < .48 and filled is not None:
-                        on = any(near(x, y, line) for line in strokes)
-                        shape += 1
-                        mark += on if filled else not on and away <= .38
-            white = mark / shape if shape else 0
-            data += bytes(int(c + (255 - c) * white) for c in rgb) + bytes([shape * 255 // fine ** 2])
-        data += bytes(4 * gap)
-
-    def chunk(name, content):
-        return struct.pack(">I", len(content)) + name + content + struct.pack(">I", zlib.crc32(name + content))
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size + gap, size, 8, 6, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b""))
-    root.markers[kind, gap] = tk.PhotoImage(master=root, data=base64.b64encode(png), format="png")
-    return root.markers[kind, gap]
 
 
 def color_tags(tree, mapping):
@@ -776,6 +617,13 @@ class FlowFrame(ttk.Frame):
         self.items = []
         self.bind("<Configure>", lambda e: self.reflow())
 
+    def show(self, widgets):
+        """Show these of the widgets added before, in this order."""
+        for w, _ in self.items:
+            w.place_forget()
+        self.items = [(w, (0, 4)) for w in widgets]
+        self.reflow()
+
     def add(self, widget, padx=(0, 8)):
         self.items.append((widget, padx))
         widget.bind("<Configure>", lambda e: self.after_idle(self.reflow), add="+")
@@ -908,11 +756,6 @@ def screen_area(window):
     return 0, 0, window.winfo_screenwidth(), window.winfo_screenheight() - 40
 
 
-def text_scale(widget):
-    """How much larger than on a normal (96 dpi) screen text is drawn."""
-    return max(1.0, float(widget.tk.call("tk", "scaling")) / (96 / 72))
-
-
 def size_window(window, width=0, height=0, parent=None):
     """Size a window to what was asked for (or what its content needs, if that is more), never more than the
     screen has room for, and put it in the middle of its parent."""
@@ -1036,36 +879,33 @@ class App(tk.Tk):
         tk.Frame(self, bg=BORDER, height=1).pack(side="bottom", fill="x")
         self.load_data()
 
-        # Two modes: running an assessment (most people, most of the time) and setting up (STIGs, rules, groups,
-        # fix commands). Each mode shows only its own tabs.
-        bar = ttk.Frame(self)
-        bar.pack(fill="x", padx=6, pady=(6, 0))
-        self.mode = tk.StringVar(value=self.start_mode())
-        for value, text in (("run", "  Run an assessment  "), ("setup", "  Set up and rules  ")):
-            ttk.Radiobutton(bar, text=text.strip(), value=value, variable=self.mode, style="Mode.Toolbutton",
-                            command=self.show_mode).pack(side="left")
-        self.mode_hint = ttk.Label(bar, text="", foreground=MUTED)
-        self.mode_hint.pack(side="left", padx=12)
+        # The sidebar picks the page: running an assessment (most people, most of the time) or setting up (STIGs, rules,
+        # groups, fix commands).
+        self.mode, self.page = tk.StringVar(value=self.start_mode()), tk.StringVar()
+        self.side = Sidebar(self)
+        self.side.pack(side="left", fill="y")
+        head = ttk.Frame(self)
+        head.pack(fill="x", padx=12, pady=(8, 0))
+        self.title_label = ttk.Label(head, text="", style="Page.TLabel")
+        self.title_label.pack(side="left")
+        self.next_step = ttk.Label(head, text="", foreground=HEADING, font=STRONG)
+        self.next_step.pack(side="left", padx=(16, 0))
+        self.steps = StepBar(head, self)
 
-        self.next_step = ttk.Label(bar, text="", foreground=HEADING, font=STRONG)
-        self.next_step.pack(side="left")
-        self.steps = StepBar(bar, self)
-
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, pady=(4, 0))
+        self.nb = ttk.Notebook(self, style="Pages.TNotebook")
+        self.nb.pack(fill="both", expand=True, padx=(6, 6), pady=(2, 4))
         self.checklists, self.queue, self.groups = ChecklistsTab(self.nb, self), QueueTab(self.nb, self), \
             GroupsTab(self.nb, self)
         self.fixes, self.assess, self.harden = FixTab(self.nb, self), AssessTab(self.nb, self), HardenTab(self.nb, self)
         self.tabs = [self.checklists, self.groups, self.queue, self.fixes, self.assess, self.harden]
-        for tab, name in zip(self.tabs, ["1 Checklists", "2 Device groups", "3 Rules", "4 Fix commands (optional)",
-                                         "Assessment", "Hardening scripts"]):
-            self.nb.add(tab, text=f"  {name}  ")
+        for tab in self.tabs:
+            self.nb.add(tab)
         self.modes = {"run": [self.assess, self.harden], "setup": [self.checklists, self.groups, self.queue,
                                                                    self.fixes]}
         self.build_menu()
         self.show_mode()
         # Teammates may have changed things: re-read the shared data whenever a tab is opened.
-        self.nb.bind("<<NotebookTabChanged>>", lambda e: self.reload())
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: (self.show_page(), self.reload()))
         self.bind("<F5>", lambda e: self.reload())
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):  # scrolling past a dropdown must not change it
@@ -1164,9 +1004,6 @@ class App(tk.Tk):
             pass  # shared data not writable right now - try again next start
 
     # -- modes and menus
-    MODE_HINTS = {"run": "Collect from SolarWinds, review the results, write the checklists.",
-                  "setup": "Import STIG checklists, build and test rules, define device groups, review fix commands."}
-
     def start_mode(self):
         saved = store.load_my_view().get("mode")
         if saved in ("run", "setup"):
@@ -1174,35 +1011,35 @@ class App(tk.Tk):
         return "run" if self.index and self.groups_db.get("groups") else "setup"
 
     def show_mode(self):
-        mode = self.mode.get()
-        for tab in self.tabs:
-            if tab in self.modes[mode]:
-                self.nb.add(tab)
-            else:
-                self.nb.hide(tab)
-        self.nb.select(self.modes[mode][0])
+        """Go to the first page of the part in self.mode."""
+        self.nb.select(self.modes[self.mode.get()][0])
+        self.show_page()
+
+    def show_page(self):
+        """The page changed: the sidebar and the title follow."""
+        tab = self.nametowidget(self.nb.select())
+        name = next(n for n in Sidebar.PAGES if getattr(self, n) is tab)
+        self.page.set(name)
+        self.title_label.configure(text=Sidebar.PAGES[name].lstrip("1234 "))
+        mode = "run" if tab in self.modes["run"] else "setup"
+        self.mode.set(mode)
+        if store.load_my_view().get("mode") != mode:
+            store.save_my_view({"mode": mode})
         self.show_next_step()
-        store.save_my_view({"mode": mode})
 
     def show_next_step(self):
-        """While something is missing, the line next to the mode switch says what to do next."""
+        """While something is missing, the line next to the title says what to do next."""
         active = any(r.get("state") == "active" for r in self.rules_db["rules"])
         drafts_ = sum(1 for r in self.rules_db["rules"] if r.get("state") == "draft")
-        todo = ("import a blank checklist (tab 1)" if not self.index else
-                "create a device group (tab 2)" if not self.groups_db.get("groups") else
-                ("turn on rules - " + (f"{drafts_} drafts are waiting (tab 3)" if drafts_ else "make the first one (tab 3)"))
+        todo = ("import a blank checklist (1 Checklists, on the left)" if not self.index else
+                "create a device group (2 Device groups, on the left)" if not self.groups_db.get("groups") else
+                ("turn on rules - " + (f"{drafts_} drafts are waiting (3 Rules, on the left)" if drafts_ else
+                                       "make the first one (3 Rules, on the left)"))
                 if not active else "")
-        if todo and self.mode.get() == "run":
-            todo = "click 'Set up and rules' first: " + todo
         self.next_step.configure(text=f"Next: {todo}" if todo else "")
         self.steps.show(self.mode.get() == "run" and not todo)
-        self.mode_hint.configure(text="" if todo or self.mode.get() == "run" else self.MODE_HINTS["setup"])
 
     def go_to(self, tab):
-        mode = next(m for m, tabs in self.modes.items() if tab in tabs)
-        if self.mode.get() != mode:
-            self.mode.set(mode)
-            self.show_mode()
         self.nb.select(tab)
 
     def build_menu(self):
@@ -1456,6 +1293,43 @@ def show_control_diff(widget, old, new):
     widget.configure(state="disabled")
 
 
+class Sidebar(ttk.Frame):
+    """The pages of the tool. In a narrow window a slim strip: icons with a short name under them."""
+    PAGES = {"assess": "Assessment", "harden": "Hardening scripts", "checklists": "1 Checklists",
+             "groups": "2 Device groups", "queue": "3 Rules", "fixes": "4 Fix commands (optional)"}
+    SHORT = ("Assess", "Harden", "1 Checklists", "2 Groups", "3 Rules", "4 Fixes")
+
+    def __init__(self, app):
+        super().__init__(app, style="Side.TFrame", padding=(6, 8))
+        self.buttons, self.heads, self.wide = {}, [], None
+        for name, text in self.PAGES.items():
+            if name in ("assess", "checklists"):
+                head = ttk.Label(self, text="Run an assessment" if name == "assess" else "Set up and rules",
+                                 style="Side.TLabel")
+                head.pack(fill="x", padx=4, pady=(4 if name == "assess" else 18, 4))
+                self.heads.append(head)
+            b = ttk.Radiobutton(self, text=text, value=name, variable=app.page, style="Nav.Toolbutton",
+                                image=(icon(self, name, MUTED), "selected", icon(self, name, ACCENT)),
+                                command=lambda name=name: app.go_to(getattr(app, name)))
+            b.pack(fill="x", pady=1)
+            self.buttons[name] = b
+        app.bind("<Configure>", lambda e: self.fit(e.width) if e.widget is app else None, add="+")
+        self.fit(app.winfo_width())
+
+    def fit(self, width):
+        wide = width >= 1500 * text_scale(self)
+        if wide == self.wide:
+            return
+        self.wide = wide
+        self.configure(padding=(6, 8) if wide else (3, 4))
+        for (name, b), short in zip(self.buttons.items(), self.SHORT):
+            b.configure(text=f"  {self.PAGES[name]}" if wide else short, compound="left" if wide else "top",
+                        style="Nav.Toolbutton" if wide else "Small.Nav.Toolbutton")
+            b.tip = "" if wide else self.PAGES[name]
+        for head, text, small in zip(self.heads, ("Run an assessment", "Set up and rules"), ("Run", "Set up")):
+            head.configure(text=text if wide else small)
+
+
 class StepBar(ttk.Frame):
     """Where the assessment stands: Collect > Import > Review > Write. A click goes to that step."""
     NAMES = ("Collect", "Import", "Review", "Write")
@@ -1473,7 +1347,7 @@ class StepBar(ttk.Frame):
 
     def show(self, on):
         if on:
-            self.pack(side="left", padx=(12, 0))
+            self.pack(side="left", padx=(16, 0))
             self.refresh()
         else:
             self.pack_forget()
@@ -1531,7 +1405,7 @@ class StepBar(ttk.Frame):
             return
         steps, now = self.full
         room, scale = self.master.winfo_width() - self.winfo_x(), text_scale(self)
-        font = tkfont.Font(font=STRONG)
+        font = tkfont.Font(root=self, font=STRONG)
         for texts in ([text for _, text in steps], self.NAMES, [name if n == now else "" for n, name in enumerate(self.NAMES)]):
             if sum(font.measure(x) + 45 * scale for x in texts) < room or room < 50:
                 break
@@ -1572,9 +1446,9 @@ class ChecklistsTab(ttk.Frame):
         ttk.Button(row, text="Import checklist file(s)...", command=self.do_import, style="Accent.TButton").pack(side="left")
         ttk.Button(row, text="Compare releases...", command=self.compare).pack(side="left", padx=6)
 
-        frame = ttk.Frame(self)
+        frame, self.tree = framed(self, lambda f: ttk.Treeview(f, columns=[c[0] for c in self.COLUMNS],
+                                                               show="tree headings"))
         frame.pack(fill="both", expand=True, padx=6, pady=6)
-        self.tree = ttk.Treeview(frame, columns=[c[0] for c in self.COLUMNS], show="tree headings")
         self.tree.heading("#0", text="STIG", anchor="w")
         self.tree.column("#0", width=330, stretch=False)
         heading_font = tkfont.nametofont("TkHeadingFont")
@@ -5957,6 +5831,8 @@ class AssessTab(ttk.Frame):
     FILTERS = ["Everything", "Needs your decision", "Typed but not applied", "Open", "Open (expected)",
                "Not Reviewed",
                "Not Applicable", "Not a Finding", "Not automated (no rule)", "Changed by reviewer"]
+    CHIPS = {"Needs your decision": "now", "Open": "bad", "Open (expected)": "expected", "Not Reviewed": "warn",
+             "Not a Finding": "good", "Not Applicable": "none", "Not automated (no rule)": "empty"}
 
     def __init__(self, nb, app):
         super().__init__(nb)
@@ -6057,8 +5933,15 @@ class AssessTab(ttk.Frame):
         fb = ttk.Combobox(bar, textvariable=self.filter_var, values=self.FILTERS, state="readonly", width=24)
         fb.pack(side="left", padx=4)
         fb.bind("<<ComboboxSelected>>", lambda e: self.show_results())
-        self.count_label = fit_text(ttk.Label(bar, text=""))
-        self.count_label.pack(side="left", fill="x", expand=True, padx=10)
+        self.chips = FlowFrame(bar)  # how many there are of each result; a click lists them
+        self.chips.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        self.chip = {}
+        for text, kind in self.CHIPS.items():
+            b = ttk.Radiobutton(self.chips, value=text, variable=self.filter_var, style="Chip.Toolbutton", compound="left",
+                                image=draw_marker(self, kind), command=self.show_results)
+            b.tip = f"List only: {text}. The Show box has more choices."
+            self.chip[text] = self.chips.add(b)
+        self.chips.show([])
         self.manual_note = fit_text(tk.Label(rev, text="", bg=INFO_BG, fg=INK, anchor="w", padx=8, pady=3),
                                     pad=28)
         self.failed_note = fit_text(tk.Label(rev, text="", bg=BAD_BG, fg=INK, anchor="w", padx=8, pady=3),
@@ -6086,7 +5969,7 @@ class AssessTab(ttk.Frame):
         self.final_box.grid(row=0, column=1, sticky="w")
         ttk.Label(act, text="Reviewer comment:").grid(row=1, column=0, sticky="nw")
         self.comment = tk.Text(act, height=3, width=30, wrap="word", font=UI_FONT)
-        self.comment.grid(row=1, column=1, sticky="we")
+        self.comment.grid(row=1, column=1, sticky="we", pady=(4, 0))
         self.unapplied = ttk.Label(act, text="", foreground=BAD)
         self.unapplied.grid(row=3, column=1, sticky="w")
         ab = FlowFrame(act)
@@ -6391,7 +6274,7 @@ class AssessTab(ttk.Frame):
             self.written.pack_forget()
         self.write_btn.configure(text=f"Write checklist package for {gid}" if res else "Write checklist package")
         if not res:
-            self.count_label.configure(text="")
+            self.show_counts({})
             empty_hint(self.res_tree, "No results yet. Do steps 1 and 2 above.")
             self.show_detail()
             self.app.steps.refresh()
@@ -6440,10 +6323,8 @@ class AssessTab(ttk.Frame):
                                          c["vuln_id"], c["severity"], shown_as, decision, devs,
                                          SAME_START.sub(lambda m: m.group(1).upper(), c["title"])))
         self.write_btn.configure(style="TButton" if need else "Accent.TButton")
-        self.count_label.configure(
-            text=(f"{need} need your decision" if need else "Nothing needs your decision")
-            + ("" if f.startswith("Needs") else " (Show 'Needs your decision' to list them)" if need else "")
-            + "      " + "   ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
+        self.show_counts({"Needs your decision": need, **{("Not automated (no rule)" if n.startswith("Not automated") else n): v
+                                                          for n, v in counts.items()}})
         more = [g for g in groups if g != gid and any(
             assess.needs_decision(c) for c in self.app.run["results"][g]["controls"].values())]
         empty_hint(self.res_tree, "No results match this filter." if not f.startswith("Needs") else
@@ -6705,6 +6586,13 @@ class AssessTab(ttk.Frame):
         if not saved:
             messagebox.showwarning("Not saved", "Nothing of yours was saved. " + why)
         return saved
+
+    def show_counts(self, counts):
+        """One chip for each result there is, and for what still needs a decision."""
+        shown = [n for n in self.CHIPS if counts.get(n) or (counts and n == "Needs your decision")]
+        for text in shown:
+            self.chip[text].configure(text=f" {'No rule' if text.startswith('Not automated') else text}  {counts[text]}")
+        self.chips.show([self.chip[text] for text in shown])
 
     def fingerprint(self, gid):
         """Changes when anything that goes into this group's checklists changes."""

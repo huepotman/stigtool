@@ -115,7 +115,7 @@ class GuiCase(unittest.TestCase):
         try:
             app.update()
             for job in app.tk.splitlist(app.tk.call("after", "info")):
-                app.after_cancel(job)
+                app.tk.call("after", "cancel", job)  # (app.after_cancel would keep the widget it belongs to from closing)
             app.destroy()
         except tk.TclError:
             pass

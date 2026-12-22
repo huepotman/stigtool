@@ -97,6 +97,29 @@ class Look(base.GuiCase):
                 tips.watch(tree, lambda: tree.set(row, "title") if tree.exists(row) else "", text)
             self.assertFalse(tips.window)
 
+    def test_the_sidebar_picks_the_page_and_follows_it(self):
+        app = self.loaded()
+        app.side.buttons["groups"].invoke()
+        app.update()
+        self.assertEqual(app.nametowidget(app.nb.select()), app.groups)
+        self.assertEqual((app.title_label.cget("text"), app.mode.get()), ("Device groups", "setup"))
+        app.go_to(app.assess)
+        app.update()
+        self.assertEqual((app.page.get(), app.mode.get()), ("assess", "run"))
+        for width, text in ((1000, "2 Groups"), (1700, "  2 Device groups")):
+            app.side.fit(width)
+            self.assertEqual(app.side.buttons["groups"].cget("text"), text)
+
+    def test_a_result_chip_filters_the_list(self):
+        app = self.loaded()
+        tab = app.assess
+        for text in [n for n, b in tab.chip.items() if b.winfo_manager()]:
+            tab.chip[text].invoke()
+            app.update()
+            count = int(tab.chip[text].cget("text").split()[-1])
+            self.assertEqual(len(tab.res_tree.get_children()), count, text)
+            self.assertIn(text, tab.FILTERS)
+
     def test_every_tooltip_belongs_to_a_button(self):
         with open(gui.__file__, encoding="utf-8") as f:
             source = f.read()

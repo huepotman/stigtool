@@ -1,0 +1,23 @@
+name: screenshots
+on:
+  push:
+    branches: [claude/flat-look]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - run: python tests/screenshots.py shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots

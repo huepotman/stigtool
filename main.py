@@ -25,7 +25,18 @@ def show_error(title, message):
         print(f"{title}: {message}", file=sys.stderr)
 
 
+def sharp_text():
+    """Tell Windows the tool draws for the screen's real scaling itself. Without this, Windows stretches a small picture
+    of the window at 125% or 150%, and all text is blurry."""
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (ImportError, AttributeError, OSError):
+        pass  # not Windows, or an old one
+
+
 def main():
+    sharp_text()
     try:
         import store
         store.ensure_folders()

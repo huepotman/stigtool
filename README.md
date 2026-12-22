@@ -65,11 +65,12 @@ for an update: that is for bringing rules in from another site.
 
 ## The two modes
 
-The switch at the top picks what you see. Each person's choice is remembered on their own PC.
+The sidebar on the left lists every page, in two parts. In a narrow window it shrinks to icons with short names. The part
+you used last is remembered on your own PC.
 
 - **Run an assessment** is for collecting, reviewing and writing checklists. Most people only need this mode.
-- **Set up and rules** is done once, by one person: tabs 1 to 4 in that order. Until it is done, a blue line next to the
-  switch says what to do next. It is for importing STIGs, building rules, defining device groups and reviewing fix commands.
+- **Set up and rules** is done once, by one person: pages 1 to 4 in that order. Until it is done, a blue line next to the
+  title says what to do next. It is for importing STIGs, building rules, defining device groups and reviewing fix commands.
 
 **Markers and tooltips:** the small marker in front of a row shows its state by shape as well as colour: tick = good,
 cross = Open or failed, **!** = needs attention, dash = not applicable or manual only, empty ring = no rule yet, dot in a
