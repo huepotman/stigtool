@@ -16,7 +16,6 @@ reviewer sets a status.
 import difflib
 import fnmatch
 import re
-import shutil
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -24,6 +23,7 @@ import checklist
 import collect
 import rules as engine
 import store
+from redact import redact
 from checklist import STATUS_LABELS
 
 TOOL = "STIGTOOL"
@@ -47,9 +47,38 @@ def is_expected_open(c, which="final"):
 
 def needs_decision(c):
     """Open / Not Reviewed that nobody has looked at yet. Applying a result with a reviewer comment (the same
-    result to confirm it, or a different one) counts as the reviewer's decision."""
+    result to confirm it, or a different one) counts as the reviewer's decision. A decision has to be confirmed
+    again when what it was based on changed (see review_reasons)."""
+    if review_reasons(c):
+        return True
     return (c.get("final") in ("open", "not_reviewed") and not is_expected_open(c)
             and not (c.get("reviewer_comment") or "").strip())
+
+
+def has_decision(c):
+    return bool(c.get("reviewer_changed") or c.get("decided") or (c.get("reviewer_comment") or "").strip())
+
+
+def review_reasons(c):
+    """Why a result needs a look even if it reads Not a Finding, or was decided before: [plain sentences]."""
+    out = []
+    if c.get("stig_changed") and (c.get("decided") or {}).get("check_hash") != c.get("check_hash"):
+        out.append("DISA changed the check text after this rule was last reviewed, so the rule may be checking the "
+                   "wrong thing.")
+    if c.get("recheck"):
+        out.append("The recommended result changed after the reviewer decided this.")
+    return out
+
+
+def decision(c, final, comment):
+    """The fields that record a reviewer's decision on this check (see store.DECISION_FIELDS)."""
+    return {"final": final, "reviewer_comment": comment, "reviewer_changed": final != c["recommended"],
+            "decided": {"recommended": c["recommended"], "check_hash": c.get("check_hash")}, "recheck": False}
+
+
+def no_decision(c):
+    return {"final": c["recommended"], "reviewer_comment": "", "reviewer_changed": False, "decided": None,
+            "recheck": False}
 
 
 def result_label(c, which="final"):
@@ -287,13 +316,13 @@ def find_group(groups_db, group_id):
 # ---------------------------------------------------------------- runs
 
 def new_run(parsed, source_file, groups_db):
-    run_id = store.stamp()
     membership = {}
     for d in parsed["devices"]:
         gid, how = assign_group(d["host"], groups_db)
         membership[d["host"]] = {"group": gid, "how": how}
+        d["imported"] = store.now()
     return {
-        "id": run_id,
+        "id": store.new_run_id(),
         "created": store.now(),
         "created_by": store.current_user(),
         "source_file": str(source_file),
@@ -305,27 +334,114 @@ def new_run(parsed, source_file, groups_db):
     }
 
 
-def evaluate_run(run, groups_db, rules_db, index):
-    """(Re)compute recommendations for every group in the run. Keeps reviewer decisions."""
+def missing_devices(run, groups_db):
+    """{group: [known devices of that group with no output in this run]}, for the groups the run covers."""
+    have = {d["host"].upper() for d in run["devices"]}
+    covered = {m["group"] for m in run["membership"].values() if m["group"]}
+    out = defaultdict(list)
+    for host in sorted(groups_db.get("known_devices", {})):
+        gid = assign_group(host, groups_db)[0]
+        if gid in covered and host.upper() not in have:
+            out[gid].append(host)
+    return dict(out)
+
+
+def add_to_run(run, other):
+    """Put the devices of another import into this run: new ones are added, ones already there are replaced (a
+    retry). A failed retry never replaces output that was good. Evaluate the run afterwards.
+    Returns {"added": [...], "replaced": [...], "kept": [...]}."""
+    report = {"added": [], "replaced": [], "kept": []}
+    at = {d["host"].upper(): i for i, d in enumerate(run["devices"])}
+    for d in other["devices"]:
+        i = at.get(d["host"].upper())
+        if i is None:
+            run["devices"].append(d)
+            run["membership"][d["host"]] = other["membership"][d["host"]]
+            report["added"].append(d["host"])
+        elif d["status"] != "ok" and run["devices"][i]["status"] == "ok":
+            report["kept"].append(d["host"])
+        else:
+            old = run["devices"][i]["host"]
+            run["devices"][i] = d
+            run["membership"].pop(old, None)
+            run["membership"][d["host"]] = other["membership"][d["host"]]
+            report["replaced"].append(d["host"])
+    run.setdefault("more_sources", []).append({"source_file": other["source_file"],
+                                               "source_name": other["source_name"], "added": store.now()})
+    run["warnings"] = run.get("warnings", []) + [w for w in other.get("warnings", []) if w not in run["warnings"]]
+    run["script_ids"] = sorted(set(run.get("script_ids", [])) | set(other.get("script_ids", [])))
+    return report
+
+
+def carry_decisions(old_run, run):
+    """Bring the reviewer's comments and changed results of an earlier run into a freshly evaluated one, for the
+    same group and check. Each one has to be confirmed again (recheck). Returns how many were brought over."""
+    n = 0
+    for gid, res in run["results"].items():
+        before = old_run.get("results", {}).get(gid, {}).get("controls", {})
+        for k, c in res["controls"].items():
+            prev = before.get(k)
+            if not prev or not has_decision(prev) or prev.get("rule_id") != c["rule_id"]:
+                continue
+            same = prev["recommended"] == c["recommended"]
+            c.update(reviewer_comment=prev.get("reviewer_comment", ""), recheck=True,
+                     final=prev["final"] if same else c["recommended"],
+                     reviewer_changed=bool(same and prev.get("reviewer_changed")))
+            n += 1
+    return n
+
+
+def evaluate_run(run, groups_db, rules_db, index, progress=None):
+    """(Re)compute recommendations for every group in the run. Keeps reviewer decisions; one whose recommended
+    result changed is marked "recheck". progress(done, total) is called after each device."""
+    for d in run["devices"]:  # runs imported by an older version did not check the output this strictly
+        for cmd, ev in d["outputs"].items():
+            if ev["status"] == "ok":
+                status, problem = collect.check_output(cmd, ev["text"])
+                if status != "ok":
+                    ev.update(status=status, problem=problem)
     by_group = defaultdict(list)
     for d in run["devices"]:
         gid = run["membership"].get(d["host"], {}).get("group")
         if gid:
             by_group[gid].append(d)
-    old = run.get("results", {})
-    results = {}
+    old, kept = run.get("results", {}), run.get("kept_decisions") or {}
+    results, orphans = {}, {}
+    total, done = sum(len(v) for g, v in by_group.items() if find_group(groups_db, g)), 0
     for gid, devices in sorted(by_group.items()):
         group = find_group(groups_db, gid)
         if not group:
             continue
         controls = {}
-        for stig_id, control, rule in group_plan(group, rules_db, index):
+        plan = group_plan(group, rules_db, index)
+        # One device at a time: its outputs are split into lines and sections once for all the rules.
+        rules_used = {rule["id"]: rule for _, _, rule in plan if rule}
+        found = {rid: {} for rid in rules_used}
+        for d in devices:
+            for rid, rule in rules_used.items():
+                if d["status"] != "ok":
+                    res = {"status": "not_reviewed", "reasons": [f"Collection failed: {d['error']}"], "evidence": []}
+                else:
+                    res = engine.evaluate(rule, d["outputs"])
+                found[rid][d["host"]] = {
+                    "status": res["status"], "reasons": [redact(r) for r in res["reasons"]],
+                    "evidence": [redact(e) for e in res["evidence"]],
+                    "failed_sections": res.get("failed_sections", []),
+                    "failed_by_condition": res.get("failed_by_condition", {}),
+                    "no_sections": res.get("no_sections", [])}
+            done += 1
+            if progress:
+                progress(done, total)
+        for stig_id, control, rule in plan:
             k = key_of(stig_id, control["vuln_id"])
             rec = {
                 "stig_id": stig_id, "family": index[stig_id]["short"],
                 "vuln_id": control["vuln_id"], "rule_ver": control["rule_ver"],
                 "title": control["title"], "severity": control["severity"],
                 "template_status": control.get("template_status", "not_reviewed"),
+                "check_hash": control["check_hash"],
+                "stig_changed": bool(rule) and store.rule_check_hash(rule, stig_id, control["vuln_id"])
+                != control["check_hash"],
                 "rule_id": rule["id"] if rule else None,
                 "rule_name": rule.get("name", "") if rule else "",
                 "rule_version": rule.get("version", 1) if rule else None,
@@ -334,32 +450,42 @@ def evaluate_run(run, groups_db, rules_db, index):
                 "per_device": {}, "recommended": None, "details": "",
             }
             if rule:
-                for d in devices:
-                    if d["status"] != "ok":
-                        res = {"status": "not_reviewed", "reasons": [f"Collection failed: {d['error']}"],
-                               "evidence": []}
-                    else:
-                        res = engine.evaluate(rule, d["outputs"])
-                    rec["per_device"][d["host"]] = {"status": res["status"], "reasons": res["reasons"],
-                                                    "evidence": res["evidence"],
-                                                    "failed_sections": res.get("failed_sections", []),
-                                                    "failed_by_condition": res.get("failed_by_condition", {})}
+                rec["per_device"] = found[rule["id"]]
                 rec["recommended"] = rollup([v["status"] for v in rec["per_device"].values()])
                 rec["details"] = finding_details(rec, run)
-            prev = old.get(gid, {}).get("controls", {}).get(k, {})
+            prev = old.get(gid, {}).get("controls", {}).get(k) or kept.get(gid, {}).get(k) or {}
             rec["reviewer_comment"] = prev.get("reviewer_comment", "")
+            for f in ("decided", "decided_by", "decided_at", "token"):
+                if prev.get(f):
+                    rec[f] = prev[f]
+            basis = (prev.get("decided") or prev).get("recommended", rec["recommended"])
+            rec["recheck"] = has_decision(prev) and (bool(prev.get("recheck")) or basis != rec["recommended"])
             if prev.get("reviewer_changed"):
                 rec.update(final=prev["final"], reviewer_changed=prev["final"] != rec["recommended"])
             else:
                 rec.update(final=rec["recommended"], reviewer_changed=False)
             controls[k] = rec
+        lost = {k: c for k, c in {**kept.get(gid, {}), **old.get(gid, {}).get("controls", {})}.items()
+                if k not in controls and has_decision(c)}
+        if lost:
+            orphans[gid] = {k: _only_decision(c) for k, c in lost.items()}
         results[gid] = {"devices": [d["host"] for d in devices], "controls": controls}
         run.setdefault("coverage", {})[gid] = coverage(group, rules_db, index)
+    for gid in {*old, *kept} - set(results):  # the group has no devices (or no longer exists) right now
+        lost = {k: _only_decision(c) for k, c in {**kept.get(gid, {}), **old.get(gid, {}).get("controls", {})}.items()
+                if has_decision(c)}
+        if lost:
+            orphans[gid] = lost
+    run["kept_decisions"] = orphans  # come back when the check or group does
     run["results"] = results
     run["stig_names"] = {sid: s["short"] for sid, s in index.items()}
     run["stig_releases"] = {sid: s["release"] for sid, s in index.items()}
     run["evaluated"] = store.now()
     return run
+
+
+def _only_decision(c):
+    return {"recommended": c.get("recommended"), **{f: c[f] for f in store.DECISION_FIELDS if f in c}}
 
 
 # Rules used to have an "Extra comment" that was added to the checklist for EVERY result. It was removed: text
@@ -413,12 +539,15 @@ def out_of_date(run, groups_db, rules_db, index):
         if not group:
             checks += len(res["controls"])
             continue
-        plan = {key_of(sid, c["vuln_id"]): rule for sid, c, rule in group_plan(group, rules_db, index)}
+        plan = {key_of(sid, c["vuln_id"]): (rule, c) for sid, c, rule in group_plan(group, rules_db, index)}
         checks += len(set(res["controls"]) ^ set(plan))
-        for k, rule in plan.items():
+        for k, (rule, control) in plan.items():
             rec = res["controls"].get(k)
             if rec and ((rule or {}).get("id") != rec["rule_id"]
-                        or (rule and rule.get("version", 1) != rec["rule_version"])):
+                        or (rule and rule.get("version", 1) != rec["rule_version"])
+                        or rec.get("check_hash", control["check_hash"]) != control["check_hash"]
+                        or (rule and "stig_changed" in rec and rec["stig_changed"] !=
+                            (store.rule_check_hash(rule, rec["stig_id"], rec["vuln_id"]) != control["check_hash"]))):
                 checks += 1
     devices = sum(1 for host, m in (run or {}).get("membership", {}).items()
                   if assign_group(host, groups_db)[0] != m.get("group"))
@@ -481,7 +610,7 @@ FIELD_LABELS = {"comments": "Comments", "finding_details": "Finding Details"}
 
 def reason_text(c, stamp_line=""):
     """Why the control got its result: rule author's text, automated evidence, reviewer change, sign-off."""
-    parts = [p for p in (outcome_prefix(c), c.get("details")) if p]
+    parts = [p for p in (outcome_prefix(c), redact(c.get("details") or "")) if p]
     if c.get("reviewer_changed"):
         parts.append(f"Reviewer changed result from {label(c['recommended'])} to {label(c['final'])}.")
     text = "\n\n".join(parts)
@@ -516,9 +645,13 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
     """
     placement = placement or store.load_settings()["text_placement"]
     results = run["results"][group_id]
-    group = find_group(groups_db, group_id) or {"stigs": []}
+    group = find_group(groups_db, group_id)
+    if not group:
+        raise ValueError(f"The device group {group_id} no longer exists, so its STIGs are not known. Re-run the "
+                         "assessment, or create the group again.")
     unresolved = unresolved_controls(results)
-    folder_name = f"{group_id}_{store.stamp()}" + ("_REVIEW_REQUIRED" if unresolved else "")
+    recheck = [c for c in results["controls"].values() if review_reasons(c)]
+    folder_name = f"{group_id}_{store.stamp()}" + ("_REVIEW_REQUIRED" if unresolved or recheck else "")
     folder, n = store.paths.output / folder_name, 1
     while folder.exists():  # two packages in the same second (e.g. two reviewers)
         n += 1
@@ -579,8 +712,10 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
 
     evidence_dir = folder / "source_evidence"
     evidence_dir.mkdir()
-    if Path(run["source_file"]).exists():
-        shutil.copy2(run["source_file"], evidence_dir / run["source_name"])
+    _write(evidence_dir / f"{group_id}_device_output.txt", _evidence_file(run, group_id))
+    if recheck:
+        notes.append(f"{len(recheck)} result(s) have to be confirmed again because the STIG check text or the "
+                     "recommended result changed - see exceptions_and_review_required.txt.")
 
     _write(folder / "preservation_validation_report.txt", validation or ["No checklists written."])
     _write(folder / "applicable_devices.txt", _devices_report(run, group_id))
@@ -593,7 +728,9 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
     messages.insert(0, f"Package written to {folder}")
     messages += notes
     if unresolved:
-        messages.append(f"{len(unresolved)} check(s) still Not Reviewed - package marked REVIEW_REQUIRED.")
+        messages.append(f"{len(unresolved)} check(s) still Not Reviewed.")
+    if unresolved or recheck:
+        messages.append("Package marked REVIEW_REQUIRED.")
     return folder, all_ok, messages
 
 
@@ -609,6 +746,29 @@ def _write(path, lines):
 def _header(run, group_id, title):
     return [f"{TOOL} - {title}", f"Group: {group_id}", f"Run: {run['id']}  Evidence: {run['source_name']}",
             "=" * 78, ""]
+
+
+def _evidence_file(run, group_id):
+    """The output of this group's devices only, with passwords and keys masked: the package goes to other people."""
+    out = _header(run, group_id, "Device output used for this package")
+    out.append("Passwords, keys and SNMP communities are masked. The untouched SolarWinds file(s), kept by the team:")
+    for src in [run] + run.get("more_sources", []):
+        path = Path(src["source_file"])
+        try:
+            mark = f"SHA-256 {store.sha256_file(path)}"
+        except OSError:
+            mark = "file not found any more"
+        out.append(f"  {path.parent.name}/{path.name}  {mark}")
+    devices = {d["host"]: d for d in run["devices"]}
+    for host in run["results"][group_id]["devices"]:
+        d = devices[host]
+        out += ["", "_" * 60, f"{host} ({d['ip']}):", ""]
+        if d["status"] != "ok":
+            out.append(f"COLLECTION FAILED: {d['error']}")
+        for cmd, ev in d["outputs"].items():
+            out += [f"! CMD: {cmd}" + ("" if ev["status"] == "ok" else f"   [not used: {ev.get('problem') or ev['status']}]"),
+                    redact(ev["text"]), ""]
+    return out
 
 
 def _devices_report(run, group_id):
@@ -670,14 +830,16 @@ def _exceptions_report(run, group_id):
     controls = list(run["results"][group_id]["controls"].values())
     expected = [c for c in controls if is_expected_open(c)]
     for c in controls:
-        if c["final"] == "not_a_finding" and not c["reviewer_changed"]:
+        why = review_reasons(c)
+        if c["final"] == "not_a_finding" and not c["reviewer_changed"] and not why:
             continue
-        if c["final"] is None or is_expected_open(c):
+        if (c["final"] is None or is_expected_open(c)) and not why:
             continue
         out.append(f"{c['family']} {c['vuln_id']} ({c['rule_ver']}) - final {result_label(c)}, "
                    f"recommended {result_label(c, 'recommended')}")
         out.append(f"  {c['title']}")
-        if c["reviewer_changed"]:
+        out += [f"  CONFIRM AGAIN: {w}" for w in why]
+        if c.get("reviewer_comment"):
             out.append(f"  Reviewer comment: {c.get('reviewer_comment', '')}")
         for host, r in c["per_device"].items():
             if r["status"] != "not_a_finding":
@@ -685,7 +847,7 @@ def _exceptions_report(run, group_id):
                 for reason in r["reasons"]:
                     if reason.strip().startswith(("FAIL", "ERROR", "No usable", "Collection", "Rule", "Could",
                                                   "TRUE")):
-                        out.append(f"      {reason.strip()}")
+                        out.append(f"      {redact(reason.strip())}")
         out.append("")
     if expected:
         out.append(f"Expected (intentional) findings - Open on purpose, e.g. risk acceptance recommended: "
@@ -719,9 +881,9 @@ def _drift_report(run, group_id):
 
 def _command_report(run, group_id, group, rules_db):
     out = _header(run, group_id, "Command usage")
-    used = set()
+    used, by_id = set(), {r["id"]: r for r in rules_db["rules"]}
     for c in run["results"][group_id]["controls"].values():
-        rule = next((r for r in rules_db["rules"] if r["id"] == c["rule_id"]), None)
+        rule = by_id.get(c["rule_id"])
         if rule:
             used |= {x.strip() for x in rule["commands"] if x.strip()}
     devices = {d["host"]: d for d in run["devices"]}
@@ -754,8 +916,9 @@ def _register(run, group_id, reviewer):
         rule = f"{c['rule_id']} v{c['rule_version']}" if c["rule_id"] else "manual"
         out.append(f"{c['family'][:33]:<34}{c['vuln_id']:<11}{c['rule_ver']:<17}{rule:<14}"
                    f"{result_label(c, 'recommended'):<17}{result_label(c):<17}{'yes' if c['reviewer_changed'] else ''}")
-        if c["reviewer_changed"] and c.get("reviewer_comment"):
-            out.append(f"{'':<34}rationale: {c['reviewer_comment']}")
+        if c.get("reviewer_comment"):
+            by = f" ({c['decided_by']}, {c.get('decided_at', '')})" if c.get("decided_by") else ""
+            out.append(f"{'':<34}rationale{by}: {c['reviewer_comment']}")
     return out
 
 
@@ -763,8 +926,7 @@ def import_solarwinds(path, groups_db, rules_db, keep_evidence=True):
     """Parse a SolarWinds output file into a new run (not yet evaluated). keep_evidence=False (trying draft rules)
     reads the file without filing a copy of it as assessment evidence."""
     text = store.read_text(path)
-    probe = collect.parse_output(text)
-    script_ids = {d["script_id"] for d in probe["devices"] if d["script_id"]}
+    script_ids = set(re.findall(r"^.{0,80}?! script_id:[ \t]*([0-9a-f]+)", text, re.M))
     expected = set()
     for sid in script_ids:
         rec = store.load_script_record(sid)
@@ -776,4 +938,7 @@ def import_solarwinds(path, groups_db, rules_db, keep_evidence=True):
     archived = store.archive_evidence(path) if keep_evidence else Path(path)
     run = new_run(parsed, archived, groups_db)
     run["script_ids"] = sorted(script_ids)
+    for gid, hosts in missing_devices(run, groups_db).items():
+        run["warnings"].append(f"{gid}: {len(hosts)} known device(s) are not in this file: {', '.join(hosts[:8])}"
+                               + (f" and {len(hosts) - 8} more" if len(hosts) > 8 else ""))
     return run

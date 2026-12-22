@@ -8,19 +8,14 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "src"))
+sys.path.insert(0, str(HERE))
 
 import assess  # noqa: E402
 import checklist  # noqa: E402
 import collect  # noqa: E402
 import rules  # noqa: E402
 import store  # noqa: E402
-
-FIX = HERE / "fixtures"
-CKLB = FIX / "ios-xe-switch-ndm.cklb"
-CKL = FIX / "ios-xe-switch-rtr.ckl"
-# Tests that need the blank DISA checklists are skipped if tests/fixtures/ has not been filled in yet.
-needs_fixtures = unittest.skipUnless(CKLB.exists() and CKL.exists(),
-                                     "copy a blank IOS-XE Switch NDM .cklb and RTR .ckl into tests/fixtures/")
+from make_checklists import CKL, CKLB  # noqa: E402
 
 # Made-up SolarWinds "Execute Command Script" output (documentation IP ranges, lab hostnames).
 _BAR = "_" * 76
@@ -106,7 +101,6 @@ def rule(conds, mode="ALL", na=None, commands=("show run",)):
     return r
 
 
-@needs_fixtures
 class ChecklistTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -250,7 +244,6 @@ class RuleTests(unittest.TestCase):
 
 
 class CollectTests(unittest.TestCase):
-    @needs_fixtures
     def test_parse_sample(self):
         parsed = collect.parse_output(SW_TEXT)
         devs = {d["host"]: d for d in parsed["devices"]}
@@ -434,7 +427,6 @@ class TeamStoreTests(StoreCase):
         self.assertFalse((store.paths.locks / "rule_R-1.lock").exists())
 
 
-@needs_fixtures
 class ReleaseTests(StoreCase):
     def test_new_release_flags_rules_and_diffs(self):
         store.import_template(CKLB)
@@ -484,7 +476,6 @@ class ReleaseTests(StoreCase):
                         checklist.release_key("3", "Release: 10 Benchmark Date: 01 Jan 2027"))
 
 
-@needs_fixtures
 class SharedRuleMatchTests(unittest.TestCase):
     def test_match_reason(self):
         mine = {"check_hash": "a", "check": "Verify the Cisco switch is configured.", "rule_ver": "CISC-ND-000010",
@@ -527,7 +518,6 @@ class SharedRuleMatchTests(unittest.TestCase):
         self.assertEqual(assess.platform("Cisco IOS XE Router RTR"), "IOS-XE")
 
 
-@needs_fixtures
 class SharedRuleTests(StoreCase):
     """One rule answering several controls (the same check in more than one STIG)."""
 
@@ -625,7 +615,6 @@ class SharedRuleTests(StoreCase):
         self.assertEqual(store.load_rules()["rules"][0]["links"][0]["vuln_id"], "V-220524")
 
 
-@needs_fixtures
 class FixReviewTests(StoreCase):
     """Fix commands only reach hardening scripts once reviewed, and a rule change sends them back for review."""
 
@@ -676,11 +665,12 @@ class FixReviewTests(StoreCase):
         self.assertNotIn("<DOD_BANNER>", text)
         self.assertIn("Filled in from the team's site values: DOD_BANNER, NTP_SERVER_1", text)
         store.set_site_value("NTP_SERVER_1", None)
-        _, written, _ = h.generate_baseline(self.group, store.load_rules(), self.index,
-                                            values=h.site_values(store.load_settings()))
-        text = written[0][0].read_text(encoding="utf-8")
-        self.assertIn("EDIT BEFORE USE", text)
-        self.assertIn("<NTP_SERVER_1>", text)
+        folder, written, left_out = h.generate_baseline(self.group, store.load_rules(), self.index,
+                                                        values=h.site_values(store.load_settings()))
+        self.assertEqual(written, [])  # nothing is written until the value is set
+        self.assertEqual(left_out[0]["values"], ["NTP_SERVER_1"])
+        self.assertIn("! WHY: not set in Team settings > Site values: <NTP_SERVER_1>",
+                      (folder / "G_NOT_INCLUDED.txt").read_text(encoding="utf-8"))
 
     def test_pasted_banner_is_compacted_and_stays_reviewed(self):
         h = self.harden
@@ -698,7 +688,6 @@ class FixReviewTests(StoreCase):
         self.assertNotIn("by", store.clean_rule(rule)["fix_review"])
 
 
-@needs_fixtures
 class EndToEndTests(StoreCase):
     def setup_project(self):
         store.import_template(CKLB)

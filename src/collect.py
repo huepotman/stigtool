@@ -138,7 +138,7 @@ def _marker(line):
 
 def _parse_device(host, body, expected):
     device = {"host": " ".join(host["host"].split()), "ip": host["ip"], "status": "ok", "error": "",
-              "script_id": "", "outputs": {}, "warnings": []}
+              "script_id": "", "outputs": {}, "warnings": [], "_ended": None, "_last": None}
     markers = [_marker(l) for l in body]
     has_markers = any(m.startswith("! CMD:") for m in markers)
     errors = [l.strip() for l in body if l.strip().upper().startswith("ERROR") or LOST_RE.match(l)]

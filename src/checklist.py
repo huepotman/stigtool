@@ -227,7 +227,10 @@ def write_patched(src, dst, updates, title=None):
 
 
 def _clean(text):
-    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    """Line endings as the checklists have them, without control characters: XML cannot hold those at all, and one
+    stray byte of device output would make the whole checklist unreadable."""
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    return re.sub("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", text)
 
 
 def _patch_cklb(src, dst, updates, title):

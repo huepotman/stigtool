@@ -6,10 +6,11 @@ Every rule can carry two blocks of fix commands (rule["fix"] = {"low": text, "hi
 Scripts are always written as two separate files so the low-impact one can be pushed on its own.
 
 Inside fix commands:
-  <SOMETHING>              a site value to fill in; the script lists every one at the top as EDIT BEFORE USE
+  <SOMETHING>              a site value (Team settings > Site values). A fix with a value that is not set is left out
+                           of the script until it is
   {each failing section}   on its own line, followed by indented commands: repeat those commands under every
-                           section (usually an interface) that failed on the device. Without assessment results
-                           a placeholder header is written instead.
+                           section (usually an interface) that failed on the device. Only possible with assessment
+                           results, so a baseline script leaves such a fix out.
   {each failing section of condition 2}
                            the same, but only for sections that failed condition 2 of the rule (numbered as in the
                            rule editor). Lets one rule add a command where it is missing (e.g. trust on uplinks)
@@ -20,12 +21,19 @@ Fix commands are reviewed separately from the rule check (Fix commands tab): rul
 not that the fix is right. Only reviewed fixes go into scripts. The review covers the fix AND the rule logic it
 depends on ({each failing section of condition 2} points at a condition by number), so changing either sends the
 fix back for review.
+
+A script can always be run as it is written. Whatever cannot be complete is left out as a whole and listed, with the
+reason, at the top of the script and in <name>_NOT_INCLUDED.txt: values that are not set, ports that could not be
+found, a rule that changed since the assessment. Fixes that control logging in to the device are kept together: if
+one of them has to be left out, all of them are (a login method without its servers would lock everybody out).
 """
+import datetime
 import hashlib
 import json
 import re
 
 import assess
+import rules as engine
 import store
 
 EACH = "{each failing section}"
@@ -205,13 +213,13 @@ FIX_IOSXE = {
     "CISC-L2-000100": F(high=["spanning-tree portfast edge bpduguard default"]),
     "CISC-L2-000110": F(high=["spanning-tree loopguard default"]),
     "CISC-L2-000120": F(high=each("switchport block unicast")),
-    "CISC-L2-000130": F(high=["ip dhcp snooping vlan <USER_VLANS>", "ip dhcp snooping",
-                              "{each failing section of condition 3}", " ip dhcp snooping trust",
-                              "{each failing section of condition 4}", " no ip dhcp snooping trust"]),
+    "CISC-L2-000130": F(high=["{each failing section of condition 3}", " ip dhcp snooping trust",
+                              "{each failing section of condition 4}", " no ip dhcp snooping trust",
+                              "ip dhcp snooping vlan <USER_VLANS>", "ip dhcp snooping"]),
     "CISC-L2-000140": F(high=each("ip verify source")),
-    "CISC-L2-000150": F(high=["ip arp inspection vlan <USER_VLANS>",
-                              "{each failing section of condition 2}", " ip arp inspection trust",
-                              "{each failing section of condition 3}", " no ip arp inspection trust"]),
+    "CISC-L2-000150": F(high=["{each failing section of condition 2}", " ip arp inspection trust",
+                              "{each failing section of condition 3}", " no ip arp inspection trust",
+                              "ip arp inspection vlan <USER_VLANS>"]),
     "CISC-L2-000160": F(high=each("storm-control broadcast level <STORM_LEVEL_PERCENT>")),
     "CISC-L2-000170": F(low=["ip igmp snooping"]),
     "CISC-L2-000180": F(high=["spanning-tree mode rapid-pvst"]),
@@ -294,13 +302,14 @@ FIX_NXOS = {
     "CISC-L2-000100": F(high=["spanning-tree port type edge bpduguard default"]),
     "CISC-L2-000110": F(high=["spanning-tree loopguard default"]),
     "CISC-L2-000120": F(high=each("switchport block unicast")),
-    "CISC-L2-000130": F(high=["feature dhcp", "ip dhcp snooping", "ip dhcp snooping vlan <USER_VLANS>",
+    "CISC-L2-000130": F(high=["feature dhcp",
                               "{each failing section of condition 3}", "  ip dhcp snooping trust",
-                              "{each failing section of condition 4}", "  no ip dhcp snooping trust"]),
+                              "{each failing section of condition 4}", "  no ip dhcp snooping trust",
+                              "ip dhcp snooping", "ip dhcp snooping vlan <USER_VLANS>"]),
     "CISC-L2-000140": F(high=each("ip verify source dhcp-snooping-vlan")),
-    "CISC-L2-000150": F(high=["ip arp inspection vlan <USER_VLANS>",
-                              "{each failing section of condition 2}", "  ip arp inspection trust",
-                              "{each failing section of condition 3}", "  no ip arp inspection trust"]),
+    "CISC-L2-000150": F(high=["{each failing section of condition 2}", "  ip arp inspection trust",
+                              "{each failing section of condition 3}", "  no ip arp inspection trust",
+                              "ip arp inspection vlan <USER_VLANS>"]),
     "CISC-L2-000160": F(high=each("storm-control broadcast level <STORM_LEVEL_PERCENT>")),
     "CISC-L2-000170": F(low=["ip igmp snooping"]),
     "CISC-L2-000190": F(high=["feature udld"]),
@@ -422,14 +431,41 @@ def _placeholder_header(rule, condition=None):
     return "interface <INTERFACE>"
 
 
-def render(fix_text, failed_sections, placeholder, by_condition=None, rule=None, have_results=None):
+class NotComplete(Exception):
+    """This fix cannot be written for this device as something that is safe to run; the text says why."""
+
+
+def _what_is_missing(conditions, n):
+    cond = conditions[int(n) - 1] if 0 < int(n) <= len(conditions) else {}
+    roles = [f for f in engine.filter_lines(cond.get("only")) if engine.is_role(f)]
+    if roles:
+        return "port with the role " + " / ".join(engine.role_names(roles[0]))
+    return f"section matching '{cond.get('section') or 'the condition'}'"
+
+
+# Turning on DHCP snooping or ARP inspection drops traffic on every port that is not trusted yet.
+PROTECTION_RE = re.compile(r"^(ip dhcp snooping|ip arp inspection vlan)\b")
+
+
+def trust_first(lines):
+    """Trust the uplinks before the protection is switched on, whatever order the fix was typed in."""
+    if not any(re.match(r"^\s+ip (dhcp snooping|arp inspection) trust\b", l) for l in lines):
+        return lines
+    enable = [l for l in lines if PROTECTION_RE.match(l)]
+    return [l for l in lines if not PROTECTION_RE.match(l)] + enable
+
+
+def render(fix_text, failed_sections, placeholder, by_condition=None, rule=None, have_results=None, no_sections=()):
     """Expand {each failing section [of condition N]} blocks. Returns the command lines.
 
     failed_sections: every failing section; by_condition: {"2": [...]} per condition. With assessment results
-    (have_results True) a block whose condition passed is left out; without results a placeholder is written.
+    (have_results True) a block whose condition passed is left out, and NotComplete is raised when it failed
+    because no matching section exists; without results a placeholder is written.
+    no_sections: the conditions (numbers as text) that found nothing to check, even if that counts as a pass.
     """
     if have_results is None:
         have_results = bool(failed_sections)
+    conditions = ((rule or {}).get("pass_logic") or {}).get("conditions", [])
     lines, out, i = (fix_text or "").splitlines(), [], 0
     while i < len(lines):
         m = EACH_RE.match(lines[i].strip())
@@ -446,7 +482,18 @@ def render(fix_text, failed_sections, placeholder, by_condition=None, rule=None,
             else:
                 failed, header = failed_sections, placeholder
             if have_results and not failed:
-                continue  # that condition passed on this device - nothing to fix
+                # Either that condition passed (nothing to fix), or it failed because no such port was found.
+                n = m.group(1)
+                empty = [k for k, found in (by_condition or {}).items() if not found and (k == n or not n)
+                         and (n or not conditions or conditions[int(k) - 1].get("scope") != "all")]
+                trusts = any(re.search(r"\btrust\b", b) and not b.strip().startswith("no ") for b in block)
+                if trusts and not empty and (n in no_sections if n else no_sections):
+                    empty = [n or no_sections[0]]
+                if empty:
+                    raise NotComplete("no " + _what_is_missing(conditions, empty[0]) + " was found on this device, so "
+                                      "the ports to change are not known. Check the port labels (interface "
+                                      "descriptions, Team settings > Port roles)")
+                continue
             heads = failed or [header]
             if not failed:
                 out.append("! EDIT: repeat this block for every section that needs it")
@@ -457,7 +504,7 @@ def render(fix_text, failed_sections, placeholder, by_condition=None, rule=None,
             continue
         out.append(lines[i])
         i += 1
-    return out
+    return trust_first(out)
 
 
 def has_fix(rule):
@@ -501,8 +548,8 @@ def save_fix(rule_id, fix, reviewed):
 # ---------------------------------------------------------------- team site values
 
 # Site values (Team settings > Site values): long or site-specific text written ONCE and referred to by name in fix
-# commands, e.g. <DOD_BANNER> or <NTP_SERVER_1>. Scripts fill them in; any that are not set stay as <NAME> and are
-# listed under EDIT BEFORE USE. The DoD banner has a built-in default.
+# commands, e.g. <DOD_BANNER> or <NTP_SERVER_1>. Scripts fill them in; a fix that needs one that is not set is left
+# out of the script. The DoD banner has a built-in default.
 DEFAULT_SITE_VALUES = {"DOD_BANNER": DOD_BANNER}
 
 
@@ -554,13 +601,76 @@ def compact_stored_fixes(rules):
     return changed
 
 
-def _not_reviewed_note(skipped):
-    return (["!", "! NOT INCLUDED - these checks have fix commands that are not reviewed yet",
-             "! (review them on the Fix commands tab, Set up mode):"] + [f"!   {h}" for h in skipped]
-            if skipped else [])
+def unset_values(cmds, values):
+    """Placeholders in the commands (not in comments) that no site value fills."""
+    return sorted({name for c in cmds if not c.lstrip().startswith("!") for name in placeholders_in(c)
+                   if name not in (values or {})})
 
 
-def _script(impact, title, items, source, skipped=(), values=None):
+# Commands that decide who can log in to the device, and how.
+ACCESS_RE = re.compile(r"^\s*(no\s+)?(aaa |tacacs|radius|line (vty|con|aux)|access-class|login (local|authentication|block-for|quiet)|ip ssh|ssh |transport "
+                       r"|username |enable (secret|password)|crypto key|feature (tacacs|ssh)|ip tacacs|ip radius"
+                       r"|server-private|authorization |ip http authentication)", re.I)
+AAA_RE = re.compile(r"^\s*(no\s+)?(aaa |tacacs|radius|login authentication|ip tacacs|ip radius|server-private"
+                    r"|authorization )", re.I)
+
+
+class _Script:
+    """The fixes collected for one script pair (a device or a group), and what had to be left out."""
+
+    def __init__(self, values):
+        self.values, self.items, self.left_out = values or {}, [], []
+
+    def leave_out(self, heading, reason, cmds=(), values=()):
+        self.left_out.append({"heading": heading, "reason": reason, "commands": list(cmds), "values": list(values)})
+
+    def add(self, heading, by_impact, per_port=False):
+        """by_impact: {"low": [lines], "high": [lines]} of one check. They go in together or not at all."""
+        cmds = [l for impact in ("low", "high") for l in by_impact.get(impact) or []]
+        if not any(c.strip() for c in cmds):
+            return
+        if per_port:
+            return self.leave_out(heading, "it has to be repeated per port or section, which only an assessment run "
+                                           "can fill in: generate the scripts from the current assessment run", cmds)
+        unset = unset_values(cmds, self.values)
+        if unset:
+            return self.leave_out(heading, "not set in Team settings > Site values: "
+                                  + ", ".join(f"<{u}>" for u in unset), cmds, unset)
+        self.items.append((heading, by_impact))
+
+    def finish(self):
+        """Keep the login-related fixes together (see the top of this file)."""
+        # A fix nobody reviewed yet only holds back the others when it is about AAA: a method list without its servers.
+        for rx, blocked in ((ACCESS_RE, [x for x in self.left_out if x["reason"] != NOT_REVIEWED]),
+                            (AAA_RE, list(self.left_out))):
+            def access(cmds):
+                return any(rx.match(c) for c in cmds)
+
+            blocked = [x for x in blocked if access(x["commands"])]
+            if not blocked:
+                continue
+            for heading, by_impact in list(self.items):
+                cmds = [l for part in by_impact.values() for l in part]
+                if access(cmds):
+                    self.items.remove((heading, by_impact))
+                    self.leave_out(heading, "it changes how people log in, and another login fix had to be left out ("
+                                   + blocked[0]["heading"].split(":")[0] + "). Applied without it, it could lock you "
+                                   "out", cmds)
+
+    def impact(self, name):
+        return [(h, b[name]) for h, b in self.items if b.get(name)]
+
+
+def _left_out_note(left_out):
+    if not left_out:
+        return []
+    out = ["!", f"! NOT INCLUDED - {len(left_out)} check(s) with fix commands are not in this script:"]
+    for x in left_out:
+        out += [f"!   {x['heading']}", f"!      {x['reason']}"]
+    return out
+
+
+def _script(impact, title, items, source, left_out=(), values=None):
     """items: [(heading, [command lines])] -> full script text, or None if empty. values: site values to fill in."""
     items = [(h, cmds) for h, cmds in items if any(c.strip() for c in cmds)]
     used = sorted({name for _, cmds in items for c in cmds for name in placeholders_in(c) if name in (values or {})})
@@ -575,16 +685,16 @@ def _script(impact, title, items, source, skipped=(), values=None):
             continue
         seen[key] = heading.split(":")[0]
         body += ["!", f"! ---- {heading}"] + cmds
-    placeholders = sorted({p for _, cmds in items for c in cmds for p in PLACEHOLDER_RE.findall(c)})
     head = [f"! STIGTOOL hardening script - {IMPACT[impact]}", f"! {title}",
             f"! Generated {store.now()} by {store.current_user()}", f"! Source: {source}",
             f"! Checks: {len(items)}"] + HEADER_WARNING[impact]
-    if placeholders:
-        head += ["!", "! EDIT BEFORE USE - replace every one of these values:"]
-        head += [f"!   {p}" for p in placeholders]
+    if impact == "high":
+        head += ["!", "! Before you start: copy running-config to a file you can go back to (e.g. "
+                 "'copy running-config flash:before.cfg'),",
+                 "! keep a second session open until a NEW login works, and do not save until everything is verified."]
     if used:
         head += ["!", "! Filled in from the team's site values: " + ", ".join(used)]
-    head += _not_reviewed_note(skipped)
+    head += _left_out_note(left_out)
     text = "\n".join(head + ["!", "configure terminal"] + body +
                      ["!", "end", "! Verify the device, then save: copy running-config startup-config", ""])
     return text, len(items)
@@ -597,78 +707,124 @@ def _heading(stig_short, control_like):
 
 def _write(folder, name, text):
     path = folder / name
-    path.write_text(text, encoding="utf-8", newline="\n")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
     return path
+
+
+def _file_name(host):
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", host).strip("._") or "device"
+
+
+def _write_scripts(folder, name, script, title, source):
+    """The LOW_IMPACT / IMPACTFUL pair, plus a list of what was left out with its commands as comments."""
+    written = []
+    for impact, suffix in (("low", "LOW_IMPACT"), ("high", "IMPACTFUL")):
+        text, n = _script(impact, title, script.impact(impact), source, script.left_out, script.values)
+        if text:
+            written.append((_write(folder, f"{name}_{suffix}.txt", text), n))
+    if script.left_out:
+        out = [f"! {title}", "! NOT INCLUDED in the scripts. Every line here is a comment: this file does nothing."]
+        for x in script.left_out:
+            out += ["!", f"! ---- {x['heading']}", f"! WHY: {x['reason']}"] + [f"!    {c}" for c in x["commands"]]
+        _write(folder, f"{name}_NOT_INCLUDED.txt", "\n".join(out) + "\n")
+    return written
 
 
 def generate_baseline(group, rules_db, index, include_drafts=True, values=None):
     """Two scripts for the group covering every control whose rule has reviewed fix commands.
 
-    Returns (folder, [(path, controls)], [headings skipped because the fix is not reviewed]).
+    Returns (folder, [(path, controls)], [left out: {"heading", "reason", "commands", "values"}]).
     """
-    items, skipped = {"low": [], "high": []}, []
+    script = _Script(values)
     for stig_id, control, rule in assess.group_plan(group, rules_db, index):
         if rule is None and include_drafts:
             rule = next((r for r in assess.rules_for_control(rules_db, stig_id, control["vuln_id"])
                          if r.get("state") == "draft" and has_fix(r)), None)
         if not rule or not has_fix(rule):
             continue
+        heading = _heading(index[stig_id]["short"], control)
         if fix_status(rule) != "reviewed":
-            skipped.append(_heading(index[stig_id]["short"], control))
+            script.leave_out(heading, NOT_REVIEWED, _raw(rule))
             continue
-        placeholder = _placeholder_header(rule)
-        for impact in ("low", "high"):
-            cmds = render(rule["fix"].get(impact, ""), [], placeholder, rule=rule, have_results=False)
-            if cmds:
-                items[impact].append((_heading(index[stig_id]["short"], control), cmds))
-    folder = store.paths.output / "hardening" / f"{group['id']}_baseline_{store.stamp()}"
+        fix = rule["fix"]
+        per_port = any(EACH_RE.match(l.strip()) for v in fix.values() for l in (v or "").splitlines())
+        script.add(heading, {k: render(fix.get(k, ""), [], _placeholder_header(rule), rule=rule, have_results=False)
+                             for k in ("low", "high")}, per_port)
+    script.finish()
+    folder = store.paths.output / "hardening" / f"{_file_name(group['id'])}_baseline_{store.stamp()}"
     folder.mkdir(parents=True, exist_ok=True)
-    written = []
-    for impact, suffix in (("low", "LOW_IMPACT"), ("high", "IMPACTFUL")):
-        text, n = _script(impact, f"Group {group['id']} - baseline for every device in the group",
-                          items[impact], "baseline (every check with reviewed fix commands"
-                          + (", including draft rules)" if include_drafts else ", active rules only)"), skipped,
-                          values)
-        if text:
-            written.append((_write(folder, f"{group['id']}_{suffix}.txt", text), n))
-    return folder, written, skipped
+    written = _write_scripts(folder, _file_name(group["id"]), script,
+                             f"Group {group['id']} - baseline for every device in the group",
+                             "baseline (every check with reviewed fix commands"
+                             + (", including draft rules)" if include_drafts else ", active rules only)"))
+    return folder, written, script.left_out
+
+
+def _raw(rule):
+    return [l for k in ("low", "high") for l in (rule["fix"].get(k) or "").splitlines()]
+
+
+NOT_REVIEWED = "its fix commands are not reviewed (Set up and rules > Fix commands)"
+
+
+def evidence_age(run, host=None):
+    """(date text, whole days) of the output a run is based on - the oldest device, or one device."""
+    dates = [d.get("imported") or run.get("created") for d in run["devices"] if host in (None, d["host"])]
+    oldest = min((d for d in dates if d), default="")
+    try:
+        days = (datetime.datetime.now() - datetime.datetime.fromisoformat(oldest)).days
+    except ValueError:
+        return "an unknown date", 0
+    return oldest[:16].replace("T", " "), max(days, 0)
 
 
 def generate_from_run(run, group_id, rules_db, values=None):
     """Per-device scripts with only the controls that are Open on that device in the assessment run.
 
-    Returns (folder, [(path, controls)], [headings skipped because the fix is not reviewed]).
+    Returns (folder, [(path, controls)], [left out: {"heading", "reason", "commands", "values", "devices"}]).
     """
     results = run["results"][group_id]
-    per_device = {h: {"low": [], "high": []} for h in results["devices"]}
+    scripts = {h: _Script(values) for h in results["devices"]}
     rules_by_id = {r["id"]: r for r in rules_db["rules"]}
-    skipped = []
     for c in results["controls"].values():
         rule = rules_by_id.get(c["rule_id"])
         if not rule or not has_fix(rule) or assess.is_expected_open(c) or c.get("final") in (
                 "not_applicable", "not_a_finding"):
             continue
-        if fix_status(rule) != "reviewed":
-            if any(r["status"] == "open" for r in c["per_device"].values()):
-                skipped.append(_heading(c["family"], c))
-            continue
+        heading = _heading(c["family"], c)
+        reason = (NOT_REVIEWED if fix_status(rule) != "reviewed" else
+                  "the rule was changed after this assessment, so the ports found then may be the wrong ones: click "
+                  "'Re-run now' on the Assessment tab first" if rule.get("version", 1) != c.get("rule_version") else "")
         for host, r in c["per_device"].items():
             if r["status"] != "open":
                 continue
-            failed = r.get("failed_sections") or []
-            by_cond = r.get("failed_by_condition") or {}
-            for impact in ("low", "high"):
-                cmds = render(rule["fix"].get(impact, ""), failed, _placeholder_header(rule), by_cond, rule,
-                              have_results="failed_by_condition" in r)
-                if cmds:
-                    per_device[host][impact].append((_heading(c["family"], c), cmds))
-    folder = store.paths.output / "hardening" / f"{group_id}_run{run['id']}_{store.stamp()}"
+            script = scripts[host]
+            if reason:
+                script.leave_out(heading, reason, _raw(rule))
+                continue
+            try:
+                script.add(heading, {k: render(
+                    rule["fix"].get(k, ""), r.get("failed_sections") or [], _placeholder_header(rule),
+                    r.get("failed_by_condition") or {}, rule, have_results="failed_by_condition" in r,
+                    no_sections=r.get("no_sections") or []) for k in ("low", "high")})
+            except NotComplete as e:
+                script.leave_out(heading, str(e), _raw(rule))
+    folder = store.paths.output / "hardening" / f"{_file_name(group_id)}_run{run['id']}_{store.stamp()}"
     folder.mkdir(parents=True, exist_ok=True)
-    written = []
-    for host, items in per_device.items():
-        for impact, suffix in (("low", "LOW_IMPACT"), ("high", "IMPACTFUL")):
-            text, n = _script(impact, f"Device {host} (group {group_id})", items[impact],
-                              f"assessment run {run['id']} - only checks Open on this device", skipped, values)
-            if text:
-                written.append((_write(folder, f"{host}_{suffix}.txt", text), n))
-    return folder, written, skipped
+    written, left_out, names = [], {}, set()
+    for host, script in scripts.items():
+        script.finish()
+        date, days = evidence_age(run, host)
+        name = _file_name(host)
+        while name.lower() in names:
+            name += "_2"
+        names.add(name.lower())
+        written += _write_scripts(
+            folder, name, script, f"Device {host} (group {group_id})",
+            f"assessment run {run['id']} - only checks Open on this device. Device output from {date}"
+            + (f" ({days} days old: anything changed on the device since is not taken into account)" if days else ""))
+        for x in script.left_out:
+            entry = left_out.setdefault((x["heading"], x["reason"]), {**x, "devices": []})
+            entry["devices"].append(host)
+    return folder, written, list(left_out.values())

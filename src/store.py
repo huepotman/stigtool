@@ -7,25 +7,35 @@ Everything lives in plain JSON under data/:
   data/templates/               imported CKL/CKLB files (read-only) + one catalog .json each
   data/locks/                   "who is editing this rule" markers
   data/runs/, data/evidence/, data/scripts/
+  data/runs/decisions/          the reviewers' decisions of each run, so Apply does not rewrite the whole run
+  data/runs/index/              one line about each run, for the 'Open previous' list
+  data/backups/                 a copy of settings.json per day it was changed
 
 Saving a rule or group checks that nobody else saved it since you opened it (ConflictError).
+Every read-change-write is done while holding a short write lock. A file that cannot be read is never treated as
+empty: the last good copy is shown, it is listed in unreadable(), and nothing is written over it.
 
 Shared location: put the path of a shared folder (e.g. \\\\server\\share\\stigtool) on the first line of
 shared_data_path.txt next to main.py. data/, input/ and output/ then live there; logs stay local.
 """
+import contextlib
 import copy
 import datetime
 import getpass
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
 import stat
+import time
 from pathlib import Path
 
 import checklist
+import redact
+import rules as engine
 
 LOCK_HOURS = 12
 
@@ -38,15 +48,42 @@ class ConflictError(Exception):
         self.current = current
 
 
+class StoreError(OSError):
+    """Shared data cannot be used right now; the message is written for the person at the screen."""
+
+
+def read_pointer(path):
+    """The folder named in shared_data_path.txt. Notepad may save it as UTF-8 with a mark or as UTF-16, and
+    'Copy as path' puts quotes around it."""
+    raw = Path(path).read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = raw.decode("utf-16", errors="replace")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", errors="replace")
+    line = next((l.strip() for l in text.splitlines() if l.strip()), "")
+    return os.path.expandvars(line.strip("\"' \t"))
+
+
 class Paths:
     def __init__(self, root):
         self.root = Path(root)
         self.workspace = self.root
+        self.problem = ""  # why the shared folder cannot be used, for ensure_folders()
         pointer = self.root / "shared_data_path.txt"
         if pointer.exists():
-            target = pointer.read_text(encoding="utf-8").strip().splitlines()
-            if target and target[0].strip():
-                self.workspace = Path(target[0].strip())
+            target = read_pointer(pointer)
+            if target:
+                self.workspace = Path(target)
+                if not self.workspace.is_absolute():
+                    self.problem = (f"shared_data_path.txt must hold the full path of the shared folder, e.g. "
+                                    f"\\\\server\\share\\stigtool. It says: {target}")
+                elif not self.workspace.is_dir():
+                    self.problem = (f"The shared folder in shared_data_path.txt cannot be reached:\n{target}\n\n"
+                                    "Check the network / VPN and that you can open it in File Explorer. If this is a "
+                                    "new location, create the folder first.")
         self.data = self.workspace / "data"
         self.templates = self.data / "templates"
         self.rules = self.data / "rules"
@@ -55,6 +92,9 @@ class Paths:
         self.scripts = self.data / "scripts"
         self.evidence = self.data / "evidence"
         self.runs = self.data / "runs"
+        self.decisions = self.runs / "decisions"
+        self.run_index = self.runs / "index"
+        self.backups = self.data / "backups"
         self.settings_file = self.data / "settings.json"
         self.input = self.workspace / "input"
         self.output = self.workspace / "output"
@@ -62,7 +102,7 @@ class Paths:
 
     def folders(self):
         return [self.data, self.templates, self.rules, self.groups, self.locks, self.scripts, self.evidence,
-                self.runs, self.input, self.output, self.output / "scripts", self.logs]
+                self.runs, self.decisions, self.run_index, self.backups, self.input, self.output, self.output / "scripts", self.logs]
 
 
 paths = Paths(Path(__file__).resolve().parent.parent)
@@ -76,6 +116,8 @@ def use_root(root):
 
 
 def ensure_folders():
+    if paths.problem:
+        raise StoreError(paths.problem)
     for folder in paths.folders():
         folder.mkdir(parents=True, exist_ok=True)
     migrate_legacy()
@@ -131,27 +173,52 @@ def load_json(path, default):
 # Reading shared data over a network share is slow per file opened. Records are cached by (modified time, size):
 # a refresh lists each folder once and only opens files that are new or changed since the last read.
 _file_cache = {}
+_unreadable = {}  # path -> why, for files that could not be read; cleared when a read works again
+
+
+def unreadable():
+    """[(path, why)] of shared files that cannot be read now (damaged, or no access)."""
+    return sorted((p, why) for p, why in _unreadable.items() if os.path.exists(p))
 
 
 def _cached(path, stat_result):
+    """The record, or the last good copy when it cannot be read (being replaced right now, or damaged). A failed
+    read is never remembered, so the next refresh tries again."""
+    path = str(path)
     key = (stat_result.st_mtime_ns, stat_result.st_size)
-    hit = _file_cache.get(str(path))
+    hit = _file_cache.get(path)
     if not hit or hit[0] != key:
         try:
-            data = load_json(path, None)
-        except (OSError, ValueError):
-            data = None  # being replaced by a teammate right now; the next refresh reads it
-        hit = (key, data)
-        _file_cache[str(path)] = hit
-    return copy.deepcopy(hit[1])
+            hit = _file_cache[path] = (key, load_json(path, None))
+            _unreadable.pop(path, None)
+        except (OSError, ValueError) as e:
+            _unreadable[path] = str(e) or type(e).__name__
+    return copy.deepcopy(hit[1]) if hit else None
 
 
 def read_json_cached(path):
-    """One JSON file, re-read only when it changed."""
+    """One JSON file, re-read only when it changed. None when it does not exist (or was never readable)."""
     try:
         return _cached(path, os.stat(path))
     except FileNotFoundError:
         return None
+    except OSError as e:
+        _unreadable[str(path)] = str(e)
+        hit = _file_cache.get(str(path))
+        return copy.deepcopy(hit[1]) if hit else None
+
+
+def read_strict(path, default):
+    """Read a file that is about to be changed and written back. Tries again for a moment (it may be being
+    replaced), then raises StoreError - never returns the default for a file that exists but cannot be read."""
+    why = None
+    for wait in (0, 0.05, 0.1, 0.2, 0.4):
+        time.sleep(wait)
+        try:
+            return load_json(path, default)
+        except (OSError, ValueError) as e:
+            why = e
+    raise StoreError(f"{path} cannot be read, so nothing was changed.\n\n{why}")
 
 
 def read_folder_cached(folder):
@@ -162,16 +229,77 @@ def read_folder_cached(folder):
     except FileNotFoundError:
         return []
     records = (_cached(e.path, e.stat()) for e in entries)  # on Windows the listing carries the file times
-    return [r for r in records if r]
+    return [r for r in records if isinstance(r, dict)]
 
 
-def save_json(path, data):
-    """Write to a temp file first so a crash never leaves a half-written data file."""
+def save_json(path, data, indent=2):
+    """Write to a temp file first so a crash never leaves a half-written data file. Windows refuses to replace a
+    file somebody is reading at that moment, so that step is tried again for a couple of seconds."""
     path = Path(path)
     tmp = path.with_name(f"{path.name}.{secrets.token_hex(3)}.tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(data, indent=indent, ensure_ascii=False))
+            f.flush()
+            os.fsync(f.fileno())
+        for wait in (0.05, 0.1, 0.2, 0.4, 0.8, 1, None):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+_held = set()
+LOCK_WAIT = 8  # seconds the same write lock may sit there before its owner is taken to have crashed
+
+
+@contextlib.contextmanager
+def write_lock(name):
+    """Hold a short lock around read-change-write, so two PCs saving at once do not undo each other. Not the
+    'someone is editing this rule' lock: nobody keeps this one for longer than a save."""
+    path = paths.locks / f"write_{re.sub(r'[^A-Za-z0-9_-]+', '_', name)}.lck"
+    if str(path) in _held:  # already inside it
+        yield
+        return
+    token, seen, since = secrets.token_hex(8), None, time.monotonic()
+    paths.locks.mkdir(parents=True, exist_ok=True)
+    denied = 0
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, token.encode("ascii"))
+            os.close(fd)
+            break
+        except FileExistsError:
+            pass
+        except PermissionError:  # Windows, while another PC is removing it; or no write access at all
+            denied += 1
+            if denied > 40:
+                raise
+        try:
+            now_seen = path.read_text(encoding="ascii", errors="replace")
+        except OSError:
+            now_seen = None
+        if now_seen != seen or now_seen is None:
+            seen, since = now_seen, time.monotonic()
+        elif time.monotonic() - since > LOCK_WAIT:
+            with contextlib.suppress(OSError):
+                path.unlink()  # its owner crashed or lost the network
+        time.sleep(0.05)
+    _held.add(str(path))
+    try:
+        yield
+    finally:
+        _held.discard(str(path))
+        with contextlib.suppress(OSError):
+            if path.read_text(encoding="ascii", errors="replace") == token:
+                path.unlink()
 
 
 def read_text(path):
@@ -200,19 +328,56 @@ DEFAULT_SETTINGS = {"output_format": "ckl", "manual_controls": [], "device_overr
                     "text_placement": DEFAULT_PLACEMENT, "port_roles": DEFAULT_PORT_ROLES, "site_values": {}}
 
 
+def _newest_backup():
+    for path in sorted(paths.backups.glob("settings-*.json"), reverse=True):
+        try:
+            data = load_json(path, None)
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
 def load_settings():
-    s = {**copy.deepcopy(DEFAULT_SETTINGS), **(read_json_cached(paths.settings_file) or {})}
+    stored = read_json_cached(paths.settings_file)
+    if stored is None:  # missing or damaged: yesterday's settings are better than none
+        stored = _newest_backup()
+    return _with_defaults(stored)
+
+
+def _with_defaults(stored):
+    s = {**copy.deepcopy(DEFAULT_SETTINGS), **(stored or {})}
     s["text_placement"] = {**DEFAULT_PLACEMENT, **(s.get("text_placement") or {})}
     s["port_roles"] = {**DEFAULT_PORT_ROLES, **(s.get("port_roles") or {})}
     return s
 
 
 def update_settings(change):
-    """Re-read, apply change(settings), write - so a teammate's other edits are kept."""
-    s = load_settings()
-    change(s)
-    save_json(paths.settings_file, s)
+    """Re-read, apply change(settings), write - so a teammate's other edits are kept. Raises StoreError and
+    writes nothing when the settings cannot be read."""
+    with write_lock("settings"):
+        stored = read_strict(paths.settings_file, None)
+        if stored is None:
+            stored = _newest_backup()
+        s = _with_defaults(stored)
+        change(s)
+        _back_up_settings()
+        save_json(paths.settings_file, s)
     return s
+
+
+def _back_up_settings(keep=30):
+    """The settings as they were before the first change of each day."""
+    dest = paths.backups / f"settings-{datetime.date.today():%Y%m%d}.json"
+    try:
+        if paths.settings_file.exists() and not dest.exists():
+            paths.backups.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(paths.settings_file, dest)
+            for old in sorted(paths.backups.glob("settings-*.json"))[:-keep]:
+                old.unlink()
+    except OSError:
+        pass  # a backup must never stop the change itself
 
 
 def set_setting(key, value):
@@ -267,21 +432,28 @@ def forget_device(host):
 # ---------------------------------------------------------------- records (rules, groups)
 
 def _save_record(path, record, check):
-    disk = load_json(path, None)
-    if check and disk and disk.get("_rev", 0) != record.get("_rev", 0):
-        raise ConflictError(disk)
-    record["_rev"] = (disk.get("_rev", 0) if disk else 0) + 1
-    record["saved_by"], record["saved_at"] = current_user(), now()
-    save_json(path, record)
+    path = Path(path)
+    with write_lock(path.stem):
+        try:
+            disk = read_strict(path, None)
+        except StoreError:  # damaged: keep it for a look, and save the good copy in its place
+            disk = None
+            path.replace(path.with_name(f"{path.name}.damaged-{stamp()}"))
+        if check and disk and disk.get("_rev", 0) != record.get("_rev", 0):
+            raise ConflictError(disk)
+        record["_rev"] = (disk.get("_rev", 0) if disk else 0) + 1
+        record["saved_by"], record["saved_at"] = current_user(), now()
+        save_json(path, record)
     return record
 
 
 def _modify_record(path, change):
-    disk = load_json(path, None)
-    if disk is None:
-        return None
-    change(disk)
-    return _save_record(path, disk, check=False)
+    with write_lock(Path(path).stem):
+        disk = read_strict(path, None)
+        if disk is None:
+            return None
+        change(disk)
+        return _save_record(path, disk, check=False)
 
 
 def rule_path(rule_id):
@@ -371,13 +543,34 @@ def bundled_rules_path():
     return paths.root / "rules" / "stigtool_rules.json"
 
 
-def export_rules(path, rules=None):
-    """Write every rule (cleaned) plus the manual-only list to one JSON file. Returns the rule count."""
+def mask_samples(rule):
+    """Mask passwords, keys and communities in the rule's test samples (real device output). A sample whose result
+    depends on a masked value is left out instead. Returns how many samples were left out."""
+    dropped, kept = 0, []
+    for t in rule.get("tests", []):
+        masked = {**t, "outputs": {c: redact.redact(x) for c, x in (t.get("outputs") or {}).items()}}
+        if masked["outputs"] != t.get("outputs") and (
+                engine.evaluate(rule, engine.test_outputs(masked))["status"]
+                != engine.evaluate(rule, engine.test_outputs(t))["status"]):
+            dropped += 1
+            continue
+        kept.append(masked)
+    if "tests" in rule:
+        rule["tests"] = kept
+    return dropped
+
+
+def export_rules(path, rules=None, report=None):
+    """Write every rule (cleaned) plus the manual-only list to one JSON file. Returns the rule count.
+    report: a dict that gets "samples_left_out" (see mask_samples)."""
     db = load_rules()
     chosen = rules if rules is not None else db["rules"]
     data = {"format": RULES_EXPORT_FORMAT, "version": 1, "exported_at": now(),
             "manual_controls": sorted(db.get("manual_controls", [])),
             "rules": [clean_rule(r) for r in sorted(chosen, key=lambda r: (r["stig_id"], r["vuln_id"], r["id"]))]}
+    left_out = sum(mask_samples(r) for r in data["rules"])
+    if report is not None:
+        report["samples_left_out"] = left_out
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     # One rule per line: still valid JSON, diff-friendly, and safe to copy / paste or split into parts.
     head = {k: v for k, v in data.items() if k != "rules"}
@@ -389,22 +582,41 @@ def export_rules(path, rules=None):
     return len(data["rules"])
 
 
-def import_rules(path):
-    """Add rules from an export file. Rules whose ID already exists here are left alone.
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")  # an ID becomes a file name
 
-    Returns {"added", "skipped", "manual_added"}.
-    """
+
+def read_rules_export(path):
     data = load_json(path, None)
     if not isinstance(data, dict) or data.get("format") != RULES_EXPORT_FORMAT:
         raise ValueError(f"{Path(path).name} is not a STIGTOOL rules export")
+    return data
+
+
+def import_rules(path, as_drafts=False):
+    """Add rules from an export file. Rules whose ID already exists here are left alone.
+    as_drafts: active rules come in as drafts whose fix commands still need a review here.
+
+    Returns {"added", "skipped", "manual_added"}.
+    """
+    data = read_rules_export(path)
+    bad = [r.get("id") if isinstance(r, dict) else r for r in data.get("rules", [])
+           if not isinstance(r, dict) or not SAFE_ID_RE.match(str(r.get("id") or ""))
+           or not r.get("stig_id") or not r.get("vuln_id")]
+    if bad:
+        raise ValueError(f"{Path(path).name} has {len(bad)} rule(s) without a proper ID, STIG or Vuln ID "
+                         f"(first: {bad[0]!r}). Nothing was imported.")
     report = {"added": 0, "skipped": 0, "manual_added": 0}
     for rule in data.get("rules", []):
-        if not rule.get("id") or rule_path(rule["id"]).exists():
+        if rule_path(rule["id"]).exists():
             report["skipped"] += 1
             continue
         rule = clean_rule(rule)
         rule.setdefault("history", [])
         rule["imported_at"] = now()
+        if as_drafts:
+            rule.pop("fix_review", None)
+            if rule.get("state") == "active":
+                rule["state"] = "draft"
         save_rule(rule, check=False)
         report["added"] += 1
     incoming = set(data.get("manual_controls", []))
@@ -446,9 +658,18 @@ def _lock_path(kind, record_id):
     return paths.locks / f"{kind}_{record_id}.lock"
 
 
+def _read_lock(path):
+    """The lock's contents; a lock file that is empty or damaged (PC lost power while writing) is no lock."""
+    try:
+        lock = load_json(path, None)
+    except (OSError, ValueError):
+        return None
+    return lock if isinstance(lock, dict) else None
+
+
 def lock_holder(kind, record_id):
     """Who else is editing this record, or None. Locks older than LOCK_HOURS are ignored."""
-    lock = load_json(_lock_path(kind, record_id), None)
+    lock = _read_lock(_lock_path(kind, record_id))
     if not lock:
         return None
     if lock.get("user") == current_user() and lock.get("host") == current_host():
@@ -473,7 +694,7 @@ def acquire_lock(kind, record_id, force=False):
 
 def release_lock(kind, record_id):
     path = _lock_path(kind, record_id)
-    lock = load_json(path, None)
+    lock = _read_lock(path)
     if lock and lock.get("user") == current_user() and lock.get("host") == current_host():
         path.unlink(missing_ok=True)
 
@@ -505,8 +726,13 @@ def list_catalogs():
     for e in entries:  # one folder listing; the file times come with it
         key = (e.path, e.stat().st_mtime)
         if key not in _catalog_cache:
-            cat = load_json(e.path, None)
-            _catalog_cache[key] = _upgrade(cat) if cat else None
+            try:
+                cat = _upgrade(load_json(e.path, None))
+                _catalog_cache[key] = cat if cat.get("imported_at") and cat.get("id") else None
+                _unreadable.pop(e.path, None)
+            except (OSError, ValueError, KeyError, TypeError) as err:
+                _unreadable[e.path] = str(err) or type(err).__name__
+                continue
         if _catalog_cache[key]:
             cats.append(_catalog_cache[key])
     return sorted(cats, key=lambda c: c["imported_at"])
@@ -693,13 +919,76 @@ def find_control_version(stig_id, vuln_id, check_hash):
 
 # ---------------------------------------------------------------- runs and scripts
 
+# A run file is large (every device's output). The reviewer's decisions are kept beside it in a small file, one entry
+# per check with its own token: Apply writes only that file, and two reviewers working on the same run only clash
+# when they decide the SAME check.
+DECISION_FIELDS = ("final", "reviewer_changed", "reviewer_comment", "decided", "recheck", "decided_by",
+                   "decided_at", "token")
+
+
 def run_path(run_id):
     return paths.runs / f"{run_id}.json"
 
 
+def decisions_path(run_id):
+    return paths.decisions / f"{run_id}.json"
+
+
+def _apply_decisions(run, stored):
+    """Put saved decisions into the run's results. Returns the (group, check) pairs that were new to it."""
+    changed = []
+    for gid, items in ((stored or {}).get("decisions") or {}).items():
+        controls = run.get("results", {}).get(gid, {}).get("controls", {})
+        for key, d in items.items():
+            c = controls.get(key)
+            if c is None:
+                run.setdefault("kept_decisions", {}).setdefault(gid, {})[key] = d
+            elif c.get("token") != d.get("token"):
+                for f in DECISION_FIELDS:
+                    c.pop(f, None)
+                c.update(d)
+                if (d.get("decided") or {}).get("recommended", c["recommended"]) != c["recommended"]:
+                    c["recheck"] = True  # decided on an older evaluation
+                changed.append((gid, key))
+    return changed
+
+
+def merge_decisions(run):
+    """Take over what teammates decided in this run since it was loaded."""
+    return _apply_decisions(run, read_json_cached(decisions_path(run["id"])))
+
+
+def save_decisions(run_id, group_id, changes, known, force=False):
+    """Save decisions of one group's checks. changes: {check: decision fields}; known: {check: the token the
+    reviewer was looking at}. When a teammate decided one of the same checks in the meantime nothing is saved.
+    Returns (conflicts {check: their decision}, saved {check: decision with its token})."""
+    path = decisions_path(run_id)
+    with write_lock(f"decisions_{run_id}"):
+        stored = read_strict(path, None) or {"run": run_id, "decisions": {}}
+        items = stored["decisions"].setdefault(group_id, {})
+        conflicts = {k: items[k] for k in changes if k in items and items[k].get("token") != known.get(k)}
+        if conflicts and not force:
+            return conflicts, {}
+        saved = {k: {**d, "decided_by": current_user(), "decided_at": now(), "token": secrets.token_hex(6)}
+                 for k, d in changes.items()}
+        items.update(saved)
+        save_json(path, stored)
+    return {}, saved
+
+
+def run_summary(run):
+    return {"id": run["id"], "source_name": run.get("source_name", ""), "devices": len(run.get("devices", [])),
+            "created_by": run.get("created_by", "?"), "saved_by": run.get("saved_by", ""),
+            "groups": sorted(run.get("results", {}))}
+
+
 def save_run(run):
-    run["saved_by"], run["saved_at"] = current_user(), now()
-    save_json(run_path(run["id"]), run)
+    """Write the whole run (after an import or a re-run). Teammates' decisions saved meanwhile are kept."""
+    with write_lock(f"decisions_{run['id']}"):
+        _apply_decisions(run, read_strict(decisions_path(run["id"]), None))
+        run["saved_by"], run["saved_at"] = current_user(), now()
+        save_json(run_path(run["id"]), run, indent=None)
+        save_json(paths.run_index / f"{run['id']}.json", run_summary(run))
     return run_path(run["id"]).stat().st_mtime
 
 
@@ -708,7 +997,40 @@ def list_runs():
 
 
 def load_run(path):
-    return load_json(path, None)
+    """A run with the reviewers' decisions put in. Raises StoreError when the file is damaged."""
+    run = read_strict(path, None)
+    if run is not None and not (isinstance(run, dict) and run.get("id") and "devices" in run):
+        raise StoreError(f"{path} is not an assessment run.")
+    if run:
+        try:
+            _apply_decisions(run, read_strict(decisions_path(run["id"]), None))
+        except StoreError as e:
+            _unreadable[str(decisions_path(run["id"]))] = str(e)
+    return run
+
+
+def list_run_summaries(limit=200):
+    """[(path, summary)] newest first, without opening the runs. A damaged run has "error" in its summary."""
+    out = []
+    for path in list_runs()[:limit]:
+        summary = read_json_cached(paths.run_index / path.name)
+        if not summary:  # made by an older version of the tool
+            try:
+                summary = run_summary(load_run(path))
+                save_json(paths.run_index / path.name, summary)
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                summary = {"id": path.stem, "error": str(e) or type(e).__name__}
+        out.append((path, summary))
+    return out
+
+
+def new_run_id():
+    run_id, n = stamp(), 1
+    base = run_id
+    while run_path(run_id).exists():  # two people importing in the same second
+        n += 1
+        run_id = f"{base}-{n}"
+    return run_id
 
 
 def archive_evidence(src):

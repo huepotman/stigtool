@@ -12,32 +12,9 @@ import json
 import re
 
 import rules as engine
+from redact import redact, redact_prose
 
 FORMAT = "stigtool-conditions-1"
-
-# Values that must never leave the building in a prompt. Each pattern keeps the keyword and masks what follows.
-SECRET_RES = [
-    # enable secret 9 X / username u privilege 15 secret 9 X / password 7 X / snmp ... password X
-    re.compile(r"(?im)((?<!no )\b(?:secret|password)[ \t]+(?:level[ \t]+\d+[ \t]+)?(?:\d{1,2}[ \t]+(?=\S))?)\S+"),
-    # key chains / tacacs / radius:  key 7 X, key-string 7 X, server-key X, pre-shared-key X (not 'key chain N')
-    re.compile(r"(?im)^([ \t]*(?:key|key-string|server-key|pre-shared-key)[ \t]+(?!chain\b)(?!\d+[ \t]*$)(?:\d{1,2}[ \t]+(?=\S))?)\S+"),
-    re.compile(r"(?im)^([ \t]*(?:tacacs|radius)-server[ \t]+(?:host[ \t]+\S+[ \t]+.*?)?key[ \t]+(?:\d{1,2}[ \t]+(?=\S))?)\S+"),
-    # ntp authentication-key 1 md5 X 7 / hmac-sha2-256 X
-    re.compile(r"(?im)(\bauthentication-key[ \t]+\d+[ \t]+\S+[ \t]+)\S+"),
-    re.compile(r"(?im)^([ \t]*snmp-server community[ \t]+)\S+"),
-    # snmp-server user U G v3 auth sha X priv aes 256 Y (NX-OS: auth sha 0x.. priv aes-128 0x.. / priv 0x..)
-    re.compile(r"(?im)(\b(?:auth|priv)[ \t]+(?:md5|sha\S*|aes(?:-\d+)?(?:[ \t]+\d+)?|des|3des)[ \t]+)\S+"),
-    re.compile(r"(?im)(\bpriv[ \t]+)0x\S+"),
-    re.compile(r"(?im)(\bisakmp[ \t]+key[ \t]+(?:\d[ \t]+)?)\S+"),
-]
-
-
-def redact(text):
-    """Mask passwords, secrets, keys and SNMP communities. A best effort: the person still reviews the prompt."""
-    for rx in SECRET_RES:
-        text = rx.sub(lambda m: m.group(1) + "<MASKED>", text)
-    return text
-
 
 # ---------------------------------------------------------------- the prompt
 
@@ -91,7 +68,11 @@ A CONDITION is a JSON object with these fields:
   "op", "value"  for "number" and "count" only: op is one of {ops}; value is a number.
                  "number" reads the first number after the matched text on each matching line, and every
                  matching line must satisfy the comparison; no matching line = fail.
-                 "count" compares how many lines match.
+                 "count" compares how many lines match, e.g. the number of neighbors.
+  "order"        for "exact" only: "any" (default) or "same" when the order of the lines matters (access lists).
+                 "exact" is a drift check: "text" is a block of configuration, one line per line, and the output (or
+                 each section, without its first line) must have exactly those lines. Keep the indentation; start a
+                 line with "re:" for a regex where devices differ, e.g. "re:^description ".
   "text" may also be "role:NAME" with check "has" to require a description in that role.
 
 PORT ROLES (this team's interface-description keywords; a port with no matching description has no role):
@@ -113,7 +94,9 @@ def _answer_condition(cond):
                    only=engine.filter_lines(c.get("only")), exclude=engine.filter_lines(c["exclude"]),
                    if_none=c["if_none"])
     out.update(check=c["check"], text=c["text"])
-    if c["check"] not in ("pattern", "no_pattern"):
+    if c["check"] == "exact":
+        out["order"] = c.get("order", "any")
+    elif c["check"] not in ("pattern", "no_pattern"):
         out["how"] = c["how"]
     if c["ignore_case"]:
         out["ignore_case"] = True
@@ -171,12 +154,17 @@ def build_prompt(control, rule, platform, goal="", good="", bad="", samples=None
         f"{(control.get('check') or '').strip()}\n\nFIX TEXT:\n{(control.get('fix') or '').strip()}",
     ]
     if (rule.get("pass_logic") or {}).get("conditions"):
+        today = answer_for_rule(rule)
+        for c in today["pass_conditions"] + today["na_conditions"]:  # a baseline or a quoted line may hold a secret
+            if c.get("how") != "regex" and c.get("check") not in ("pattern", "no_pattern"):
+                c["text"] = clean(c.get("text", ""))
         parts.append("THE RULE TODAY (improve it or replace it):\n```json\n"
-                     f"{json.dumps(answer_for_rule(rule), indent=1)}\n```")
+                     f"{json.dumps(today, indent=1)}\n```")
     elif rule.get("commands"):
         parts.append("Commands the rule already collects: " + ", ".join(rule["commands"]))
     if goal.strip():
-        parts.append(f"WHAT THE REVIEWER WANTS (this wins over everything else):\n{goal.strip()}")
+        parts.append(f"WHAT THE REVIEWER WANTS (this wins over everything else):\n"
+                     + (redact_prose(goal.strip()) if mask else goal.strip()))
     if good.strip():
         parts.append("An example that MUST give Not a Finding (pass):\n```\n" + clean(good.strip("\n")) + "\n```")
     if bad.strip():
@@ -209,7 +197,7 @@ def build_prompt(control, rule, platform, goal="", good="", bad="", samples=None
 
 # ---------------------------------------------------------------- reading the answer
 
-CONDITION_KEYS = set(engine.NEW_CONDITION)
+CONDITION_KEYS = set(engine.NEW_CONDITION) | {"order"}
 STATUSES = ("not_a_finding", "open", "not_applicable", "not_reviewed")
 
 
@@ -283,6 +271,11 @@ def _condition(raw, n, where, commands, problems):
     for key in ("command", "section", "section_how", "if_none", "check", "text", "how", "op"):
         c[key] = str(c[key] if c[key] is not None else "")
     c["value"] = "" if c["value"] in (None, "") else str(c["value"])
+    if c["check"] == "exact" and c.get("order") not in (None, "any", "same"):
+        problems.append(f"{where} {n}: order must be any or same - using any.")
+        c["order"] = "any"
+    elif c["check"] != "exact":
+        c.pop("order", None)
     c["ignore_case"] = bool(c["ignore_case"]) and str(c["ignore_case"]).lower() != "false"
     _use_roles(c, n, where, problems)
     if c["scope"] not in engine.SCOPES:
