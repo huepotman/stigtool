@@ -47,6 +47,25 @@ def text_get(widget):
     return widget.get("1.0", "end-1c")
 
 
+class Window(tk.Toplevel):
+    """A window that takes its waiting timers along when it closes: Tk would call them later, on nothing - or on
+    another function that got the same name by then."""
+
+    def destroy(self):
+        try:
+            mine, todo = set(), [self]
+            while todo:
+                w = todo.pop()
+                mine.update(w._tclCommands or ())
+                todo += w.winfo_children()
+            for job in self.tk.splitlist(self.tk.call("after", "info")):
+                if str(self.tk.splitlist(self.tk.call("after", "info", job))[0]) in mine:
+                    self.tk.call("after", "cancel", job)
+        except (tk.TclError, AttributeError, IndexError):
+            pass  # closing is what matters
+        super().destroy()
+
+
 def text_set(widget, value, readonly=False):
     widget.configure(state="normal")
     widget.delete("1.0", "end")
@@ -208,7 +227,7 @@ class Tips:
         if not text:
             self.about = None
             return
-        self.window = win = tk.Toplevel(widget)
+        self.window = win = Window(widget)
         win.withdraw()
         win.overrideredirect(True)
         tk.Label(win, text=text, bg=FIELD, fg=INK, font=UI_FONT, justify="left", padx=8, pady=5, highlightthickness=1,
@@ -361,7 +380,8 @@ def fit_columns(tree, design):
     def fit():
         state["job"] = None
         width = tree.winfo_width()
-        if width < 50 or width == state["width"]:
+        # (a list on a page that is not shown now: the page follows its lists, so fitting them would never end)
+        if width < 50 or width == state["width"] or not tree.winfo_viewable():
             return
         state["width"] = width
         total = sum(w for _, w, _ in design)
@@ -398,6 +418,7 @@ def fit_columns(tree, design):
         if state["job"] is None:
             state["job"] = tree.after_idle(fit)
     tree.bind("<Configure>", later, add="+")
+    tree.bind("<Map>", later, add="+")
 
 
 def empty_hint(tree, text):
@@ -480,7 +501,7 @@ def search_later(widget, var, refresh):
 
 def ask_text(parent, title, prompt):
     """One line of text, or None."""
-    dlg = tk.Toplevel(parent)
+    dlg = Window(parent)
     dlg.title(title)
     dlg.transient(parent)
     ttk.Label(dlg, text=prompt, wraplength=int(520 * text_scale(dlg)), justify="left").pack(padx=12, pady=(12, 6), anchor="w")
@@ -511,7 +532,7 @@ def ask_text(parent, title, prompt):
 def ask_choice(parent, title, prompt, choices, initial=None, must_pick=False):
     """Small modal dialog: a few choices as radio buttons, many in a dropdown. Returns the chosen string or None.
     must_pick: nothing is chosen beforehand, and OK waits for a choice."""
-    dlg = tk.Toplevel(parent)
+    dlg = Window(parent)
     dlg.title(title)
     dlg.transient(parent)
     ttk.Label(dlg, text=prompt, wraplength=int(520 * text_scale(dlg)), justify="left").pack(padx=12, pady=(12, 6), anchor="w")
@@ -855,6 +876,10 @@ def show_modal(window, parent, width=0, height=0, wait=True):
             return
     if wait:
         parent.wait_window(window)
+        try:
+            parent.winfo_exists()
+        except tk.TclError:
+            return  # the whole tool was closed
         if before is not None and before is not window and before.winfo_exists() and before.winfo_viewable():
             before.grab_set()
         if parent.winfo_exists():  # the keyboard goes back to where it was, so Ctrl+S and Escape work at once
@@ -892,7 +917,7 @@ def progress(parent, text):
         if state["win"] is None:
             if now - state["start"] < 0.6 or done >= total:
                 return
-            win = state["win"] = tk.Toplevel(parent)
+            win = state["win"] = Window(parent)
             win.title("Working")
             win.transient(parent.winfo_toplevel())
             win.protocol("WM_DELETE_WINDOW", lambda: None)
@@ -1407,7 +1432,8 @@ class App(tk.Tk):
     def quit_app(self, title="Close the tool?", before="", ask="Close anyway?"):
         """Close, unless a dialog is open or the user wants to save something first. Returns whether it closed."""
         try:
-            dialog = self.grab_current()
+            path = str(self.tk.call("grab", "current")).split(" ")[0]  # an open dropdown list belongs to its window
+            dialog = self.nametowidget(path.split(".popdown")[0]) if path else None
         except KeyError:
             dialog = None
         if dialog is not None and dialog.winfo_toplevel() is not self:  # Windows lets people close the main window
@@ -1791,7 +1817,7 @@ class ChecklistsTab(ttk.Frame):
         ReleaseCompareWindow(self.app, stig_id)
 
 
-class PlacementDialog(tk.Toplevel):
+class PlacementDialog(Window):
     """Team setting: which checklist field holds the reason for each result."""
 
     def __init__(self, app):
@@ -1860,7 +1886,7 @@ QUICK_START = [
 ]
 
 
-class QuickStart(tk.Toplevel):
+class QuickStart(Window):
     """The two workflows on one page (Help > Quick start; shown once on each PC's first start)."""
 
     def __init__(self, parent):
@@ -1891,7 +1917,7 @@ class QuickStart(tk.Toplevel):
         size_window(self, 980, 700, parent)
 
 
-class ImportReport(tk.Toplevel):
+class ImportReport(Window):
     def __init__(self, parent, text, title="Import results", mono=False):
         super().__init__(parent)
         self.title(title)
@@ -1907,7 +1933,7 @@ class ImportReport(tk.Toplevel):
         size_window(self, 900, 500, parent.winfo_toplevel())
 
 
-class ReleaseCompareWindow(tk.Toplevel):
+class ReleaseCompareWindow(Window):
     """Side-by-side view of what DISA changed between two releases of one STIG, and its effect on rules."""
 
     def __init__(self, app, stig_id):
@@ -1971,7 +1997,10 @@ class ReleaseCompareWindow(tk.Toplevel):
         old, new = self.releases.get(self.old_var.get()), self.releases.get(self.new_var.get())
         if not old or not new:
             return
-        current = self.app.index[self.stig_id]
+        current = self.app.index.get(self.stig_id)
+        if not current:
+            self.diffs = {}
+            return self.summary.configure(text="The checklist of this STIG is no longer in the tool. Import it again, then compare.")
         is_current = self.new_var.get() == current["release"]
         diffs = checklist.compare_controls(old["controls"], new["controls"])
         self.diffs = {d["vuln_id"]: d for d in diffs}
@@ -2021,7 +2050,7 @@ class ReleaseCompareWindow(tk.Toplevel):
         d = self.selected()
         if not d:
             return select_first(self, "a check in the list")
-        if not d["new"] and d["vuln_id"] not in self.app.index[self.stig_id]["controls"]:
+        if not d["new"] and d["vuln_id"] not in self.app.index.get(self.stig_id, {}).get("controls", {}):
             old = [r for r in assess.rules_for_control(self.app.rules_db, self.stig_id, d["vuln_id"])
                    if r.get("state") == "active" and len(store.rule_targets(r)) == 1]
             if not old:
@@ -2034,13 +2063,13 @@ class ReleaseCompareWindow(tk.Toplevel):
                 self.after_change()
             return
         rs = assess.rules_for_control(self.app.rules_db, self.stig_id, d["vuln_id"])
-        control = self.app.index[self.stig_id]["controls"].get(d["vuln_id"])
+        control = self.app.index.get(self.stig_id, {}).get("controls", {}).get(d["vuln_id"])
         if control:
             RuleEditor.open(self.app, self.stig_id, control, rs[0] if rs else None, self.after_change)
 
     def mark_reviewed(self):
         d = self.selected()
-        current = self.app.index[self.stig_id]
+        current = self.app.index.get(self.stig_id) or {"release": "none"}
         if not d or not d["new"] or self.new_var.get() != current["release"]:
             return messagebox.showinfo("Mark reviewed", "Select a changed check, comparing against the current "
                                                         f"release ({current['release']}).", parent=self)
@@ -2633,7 +2662,7 @@ CLI_LINE = re.compile(r"^(\s*\S*[#>]\s*\S|\s*(show|sh)\s+\S|\s+\S"  # prompt, sh
 FINDING_RE = re.compile(r"[^.\n]*\bthis is (not )?a finding\b[^.\n]*\.?", re.I)
 
 
-class TryRulesWindow(tk.Toplevel):
+class TryRulesWindow(Window):
     """Run draft rules against the devices in the current SolarWinds import, all at once: see which drafts pass,
     find problems or cannot run, open one with a device's output loaded, save real samples as tests, and
     activate the ones that are ready."""
@@ -2947,8 +2976,10 @@ class TryRulesWindow(tk.Toplevel):
             def change(rule, new=new):
                 names = {t["name"] for t in rule.get("tests", [])}
                 rule.setdefault("tests", []).extend(t for t in new if t["name"] not in names)
-            store.modify_rule(r["id"], change)
-            saved += len(new)
+            if store.modify_rule(r["id"], change) is None:
+                skipped.append(f"{r['id']} (deleted meanwhile)")
+            else:
+                saved += len(new)
         self.app.load_data()
         self.refresh()
         messagebox.showinfo("Tests saved", f"{saved} test sample(s) saved." + (
@@ -2976,21 +3007,23 @@ class TryRulesWindow(tk.Toplevel):
                                        "click 'Save samples as tests', or collect from more devices.", parent=self)
         if not messagebox.askyesno("Activate", msg, parent=self, **({"icon": "warning", "default": "no"} if unproven else {})):
             return
+        done = 0
         for r, _ in ready:
             def change(rule):
                 rule.setdefault("history", []).append({k: v for k, v in rule.items()
                                                        if k not in ("history", "review_log")})
                 rule.update(state="active", version=rule.get("version", 1) + 1)
-            store.modify_rule(r["id"], change)
+            done += store.modify_rule(r["id"], change) is not None
         self.app.reload()
         self.compute()
-        messagebox.showinfo("Activated", f"{len(ready)} rule(s) are now active.", parent=self)
+        messagebox.showinfo("Activated", f"{done} rule(s) are now active."
+                            + (f" {len(ready) - done} had been deleted meanwhile." if done < len(ready) else ""), parent=self)
 
     def copy_script(self):
         TryRulesWindow.copy_draft_script(self.app, self)
 
 
-class UsedByDialog(tk.Toplevel):
+class UsedByDialog(Window):
     """Pick the device groups that use a rule version. result = [] (all groups), [group ids], or None (cancel)."""
 
     def __init__(self, parent, app, stig_ids, current, title="Which device groups use this version?",
@@ -3059,11 +3092,19 @@ class UsedByDialog(tk.Toplevel):
         self.destroy()
 
 
-class RuleEditor(tk.Toplevel):
+class RuleEditor(Window):
     @classmethod
     def open(cls, app, stig_id, control, rule, on_saved, is_copy=False):
         """Open the editor, respecting a teammate's edit lock on the rule."""
         readonly = False
+        if rule is None:  # 'New rule' clicked twice
+            already = next((e for e in app.open_editors if e.brand_new and e.stig_id == stig_id
+                            and e.control["vuln_id"] == control["vuln_id"]), None)
+            if already:
+                already.deiconify()
+                already.lift()
+                already.focus_set()
+                return None
         if rule and rule.get("id") and not is_copy:
             already = next((e for e in app.open_editors if e.original and e.original["id"] == rule["id"]), None)
             if already:
@@ -3108,7 +3149,9 @@ class RuleEditor(tk.Toplevel):
                    + (f" - {self.r['id']}" if self.r.get("id") else " - new") + ("  (READ-ONLY)" if readonly else ""))
         maximize(self, 1420, 900)
         self.sample, self.cur_cmd, self._job, self._loading = {}, None, None, False
+        self.sample_typed = False  # output was pasted or typed that is in no saved test
         self.known_cmds = []
+        self.brand_new = rule is None
         app.open_editors.add(self)
 
         top = ttk.Frame(self)
@@ -3181,9 +3224,12 @@ class RuleEditor(tk.Toplevel):
                        command=lambda: self._show_change(old_rel, old)).pack(side="left", padx=4)
         ttk.Button(buttons, text="Still valid - mark reviewed", command=self._mark_reviewed).pack(side="left")
 
+    def release(self):
+        return self.app.index.get(self.stig_id, {}).get("release", "(checklist removed)")
+
     def _show_change(self, old_rel, old):
-        win = tk.Toplevel(self)
-        win.title(f"{self.control['vuln_id']}: {old_rel} -> {self.app.index[self.stig_id]['release']}")
+        win = Window(self)
+        win.title(f"{self.control['vuln_id']}: {old_rel} -> {self.release()}")
         ttk.Label(win, text="Struck out (red) = removed by DISA, underlined (green) = added.").pack(anchor="w", padx=8, pady=4)
         t = diff_text_widget(win)
         t.pack(fill="both", expand=True, padx=8, pady=(0, 8))
@@ -3195,7 +3241,10 @@ class RuleEditor(tk.Toplevel):
             return
         unchanged = self._baseline == self.fingerprint()
         saved = store.mark_rule_reviewed(self.original["id"], self.stig_id, self.control["vuln_id"],
-                                         self.control["check_hash"], self.app.index[self.stig_id]["release"])
+                                         self.control["check_hash"], self.release())
+        if not saved:
+            return messagebox.showwarning("Rule deleted", f"{self.original['id']} was deleted by a teammate, so there is nothing to "
+                                                          "mark.", parent=self)
         for d in (self.original, self.r):
             store.set_rule_check_hash(d, self.stig_id, self.control["vuln_id"], self.control["check_hash"])
             d.update(_rev=saved["_rev"], review_log=saved.get("review_log", []))
@@ -3704,16 +3753,28 @@ class RuleEditor(tk.Toplevel):
         if self.sample_text.edit_modified():
             self.sample_text.edit_modified(False)
             if not self._loading and self.cur_cmd:
-                self.sample[self.cur_cmd] = text_get(self.sample_text)
+                now = text_get(self.sample_text)
+                if now != self.sample.get(self.cur_cmd, ""):
+                    self.sample_typed = bool(now.strip())
+                self.sample[self.cur_cmd] = now
                 self.schedule()
 
+    def may_replace_sample(self):
+        """Ask before sample output that was pasted or typed here, and not saved as a test, is lost."""
+        if self.sample_typed and not messagebox.askyesno(
+                "Sample output", "The sample output you pasted or typed was not saved as a test. Throw it away?",
+                icon="warning", default="no", parent=self):
+            return False
+        self.sample_typed = False
+        return True
+
     def set_empty(self):
-        if self.cur_cmd:
+        if self.cur_cmd and self.may_replace_sample():
             self.sample[self.cur_cmd] = ""
             self.switch_command(store_current=False)
 
     def set_missing(self):
-        if self.cur_cmd:
+        if self.cur_cmd and self.may_replace_sample():
             self.sample.pop(self.cur_cmd, None)
             self.switch_command(store_current=False)
 
@@ -3744,6 +3805,8 @@ class RuleEditor(tk.Toplevel):
         if not have[device["host"]]:
             return messagebox.showinfo("Not collected yet", not_collected.format(run["id"], ", ".join(cmds)),
                                        parent=self)
+        if not self.may_replace_sample():
+            return
         for c in cmds:
             if c in device["outputs"]:
                 self.sample[c] = device["outputs"][c]["text"]
@@ -3790,7 +3853,7 @@ class RuleEditor(tk.Toplevel):
             state = "Add a show command on the left first."
         elif self.cur_cmd not in self.sample:
             state = "No sample yet - paste output below. Until then the command counts as MISSING (Not Reviewed)."
-        elif outputs[self.cur_cmd]["status"] == "invalid":
+        elif outputs.get(self.cur_cmd, {}).get("status") == "invalid":
             state = "The device rejected this command (% Invalid ...) - counts as INVALID evidence (Not Reviewed)."
         elif not self.sample[self.cur_cmd].strip():
             state = "Sample is EMPTY output (the command ran and printed nothing)."
@@ -3870,6 +3933,7 @@ class RuleEditor(tk.Toplevel):
         self.r["tests"].append({"name": name.strip(), "expected": expected,
                                 "outputs": {c: self.sample[c] for c in self.commands() if c in self.sample},
                                 "saved_at": store.now(), "saved_by": store.current_user()})
+        self.sample_typed = False
         self.run_all_tests()
 
     EXPECTED = {"GOOD device - should be Not a Finding": "not_a_finding", "BAD device - should be Open": "open",
@@ -3903,7 +3967,8 @@ class RuleEditor(tk.Toplevel):
         t = self.selected_test()
         if not t:
             return select_first(self, "a saved test")
-        self.load_test(t)
+        if self.may_replace_sample():
+            self.load_test(t)
 
     def delete_test(self):
         t = self.selected_test()
@@ -3936,6 +4001,7 @@ class RuleEditor(tk.Toplevel):
         if not dlg.result:
             return
         action, picked = dlg.result
+        picked = [k for k in picked if k[1] in self.app.index.get(k[0], {}).get("controls", {})]  # (a checklist removed meanwhile)
         if action == "copy":
             return self._copy_to(picked)
         old = {(t["stig_id"], t["vuln_id"]): t for t in self.r.get("links") or []}
@@ -4097,8 +4163,11 @@ class RuleEditor(tk.Toplevel):
                     and not any(w.typed() for w in self.ai_windows()))
 
     def cancel(self):
-        if self.readonly or not self.changed() or messagebox.askyesno(
-                "Close", "Close without saving your changes?", icon="warning", default="no", parent=self):
+        self.store_sample()
+        changed = any(w.typed() for w in self.ai_windows()) if self.readonly else self.changed()
+        if changed and not messagebox.askyesno("Close", "Close without saving your changes?", icon="warning", default="no", parent=self):
+            return
+        if changed or self.may_replace_sample():
             self.close()
 
 
@@ -4107,7 +4176,7 @@ class RuleEditor(tk.Toplevel):
 SIMILAR_CHECK = 80  # % of check-text words in common that makes a control a likely match
 
 
-class AiHandoffDialog(tk.Toplevel):
+class AiHandoffDialog(Window):
     """Rule editor: copy a prompt for another AI to write the conditions, then read its answer back in.
 
     Nothing is sent from the tool. The person pastes the prompt into whichever AI their organisation allows,
@@ -4237,7 +4306,7 @@ class AiHandoffDialog(tk.Toplevel):
                                              "its whole answer into box 2 and click 'Check answer'.", parent=self)
 
     def preview(self):
-        win = tk.Toplevel(self)
+        win = Window(self)
         win.title("Prompt preview")
         t = ScrolledText(win, wrap="word", font=MONO)
         t.pack(fill="both", expand=True)
@@ -4334,8 +4403,13 @@ class AiHandoffDialog(tk.Toplevel):
                             parent=ed)
 
 
-class ShareDialog(tk.Toplevel):
+class ShareDialog(Window):
     """Pick the other checks a rule should answer. result = ("share" | "copy", [(stig_id, vuln_id)]) or None."""
+
+    def cancel(self):
+        if self.ticked == self.opened_with or messagebox.askyesno(
+                "Close", "Close without keeping your ticks?", icon="warning", default="no", parent=self):
+            self.destroy()
 
     def __init__(self, editor):
         super().__init__(editor)
@@ -4417,7 +4491,9 @@ class ShareDialog(tk.Toplevel):
         share.pack(side="left")
         copy_btn = ttk.Button(btns, text="Make separate copies instead...", command=self.copy)
         copy_btn.pack(side="left", padx=6)
-        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="left")
+        ttk.Button(btns, text="Cancel", command=self.cancel).pack(side="left")
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
+        self.opened_with = set(self.ticked)
         fit_text(ttk.Label(btns, foreground=MUTED,
                            text="Copies are independent drafts. Use them only when a check needs different logic; "
                                 "copies have to be fixed one by one.")).pack(side="left", fill="x", expand=True,
@@ -4642,7 +4718,7 @@ CONDITION_EXAMPLES = [
 OP_LABELS = {k: f"{v} ({k})" for k, v in engine.OP_WORDS.items()}
 
 
-class ConditionDialog(tk.Toplevel):
+class ConditionDialog(Window):
     def __init__(self, parent, commands, cond, default_cmd=None, sample=None):
         super().__init__(parent)
         self.title("Condition")
@@ -5181,7 +5257,7 @@ class GroupsTab(ttk.Frame):
         self.refresh()
 
 
-class AddDevicesDialog(tk.Toplevel):
+class AddDevicesDialog(Window):
     """Add many devices at once: select them in the known-device list, or paste a list of hostnames.
 
     candidates: [(hostname, where it is now)]. result = [hostnames] (upper-case) or None.
@@ -5275,7 +5351,7 @@ class AddDevicesDialog(tk.Toplevel):
         self.destroy()
 
 
-class GroupDialog(tk.Toplevel):
+class GroupDialog(Window):
     """Create or edit a group in three plain steps."""
 
     def __init__(self, app, group, copy_of=False):
@@ -5498,6 +5574,8 @@ class GroupDialog(tk.Toplevel):
         g = self.current()
         if not g["id"] or any(not (ch.isalnum() or ch in "-_") for ch in g["id"]):
             return messagebox.showerror("Group ID", "Use letters, numbers, - and _ only.", parent=self)
+        if self.is_new and len(g["id"]) > 60:
+            return messagebox.showerror("Group ID", "Use at most 60 characters: it becomes part of file names.", parent=self)
         if self.is_new and store.group_path(g["id"]).exists():
             return messagebox.showerror("Group ID", f"A group called {g['id']} already exists.", parent=self)
         if not g["stigs"] and not messagebox.askyesno("No STIGs", "No STIG checklists are ticked, so nothing will "
@@ -5520,7 +5598,7 @@ class GroupDialog(tk.Toplevel):
         self.destroy()
 
 
-class SiteValuesDialog(tk.Toplevel):
+class SiteValuesDialog(Window):
     """Team setting: text written once and used by name in fix commands, e.g. <DOD_BANNER>, <NTP_SERVER_1>."""
 
     def __init__(self, app, pick=None):
@@ -5567,17 +5645,23 @@ class SiteValuesDialog(tk.Toplevel):
         show_modal(self, app, 1100, 640, wait=False)
 
     def keep_typed(self):
-        """Offer to save text that was typed but not saved, before another name (or closing) replaces it."""
+        """Offer to save text that was typed but not saved, before another name (or closing) replaces it. Returns False
+        when it was to be saved and could not be."""
         typed = text_get(self.text).strip("\n")
-        if self.current and typed != self.stored and messagebox.askyesno(
-                "Site value", f"Save the text you typed for <{self.current}>? (No = it is thrown away.)", parent=self) and \
-                not harden.looks_unset(typed):
-            store.set_site_value(self.current, typed)
-            self.app.load_data()
+        if not self.current or typed == self.stored or not messagebox.askyesno(
+                "Site value", f"Save the text you typed for <{self.current}>? (No = it is thrown away.)", parent=self):
+            return True
+        if harden.looks_unset(typed):
+            messagebox.showerror("Site value", f"'{typed.strip()}' looks like a placeholder, so it was not saved. Enter the real "
+                                               f"value for <{self.current}>, or leave it unset.", parent=self)
+            return False
+        store.set_site_value(self.current, typed)
+        self.app.load_data()
+        return True
 
     def close(self):
-        self.keep_typed()
-        self.destroy()
+        if self.keep_typed():
+            self.destroy()
 
     def usage(self):
         used = {}
@@ -5665,7 +5749,7 @@ class SiteValuesDialog(tk.Toplevel):
         self.text.focus_set()
 
 
-class PortRolesDialog(tk.Toplevel):
+class PortRolesDialog(Window):
     """Team setting: the interface-description keywords that mark port roles. The built-in roles (used by the
     starter rules) can be re-worded but not removed; the team can add its own."""
 
@@ -5781,7 +5865,7 @@ class PortRolesDialog(tk.Toplevel):
         return found - {"any"}
 
 
-class RuleChoicesDialog(tk.Toplevel):
+class RuleChoicesDialog(Window):
     def __init__(self, app, group):
         super().__init__(app)
         self.app, self.group_id = app, group["id"]
@@ -6095,7 +6179,7 @@ class FixTab(ttk.Frame):
             for w in (self.logic, self.stig_fix):
                 text_set(w, "", readonly=True)
             for w in (self.fix_low, self.fix_high):
-                text_set(w, "")
+                text_set(w, "", readonly=True)
             self.review_label.configure(text="")
             for b in self.save_btns:
                 b.state(["disabled"])
@@ -6854,8 +6938,9 @@ class AssessTab(ttk.Frame):
             text_set(self.detail, "Click a result in the list on the left. The reason for it is shown here."
                      if self.results() else "", readonly=True)
             self.final_var.set("")
-            text_set(self.comment, "")
+            text_set(self.comment, "", readonly=True)  # (what is typed here now would belong to nothing)
             return
+        self.comment.configure(state="normal")
         held = self.not_applied()
         for k, c in zip(self.selected_keys(), sel):
             if (self.group_var.get(), k) not in held:
@@ -7219,8 +7304,13 @@ class AssessTab(ttk.Frame):
     def reset(self):
         if not self.selected():
             return select_first(self, "one or more results in the list")
+        self.remember_unapplied()
+        self.remember_several()
         gone = sum(1 for c in self.selected() if assess.has_decision(c))
-        if gone and not messagebox.askyesno("Remove my decision", f"Remove the comment and decision from {gone} result(s)?", icon="warning", default="no", parent=self):
+        typed = self.many in self.several or any((self.group_var.get(), k) in self.pending for k in self.selected_keys())
+        if (gone or typed) and not messagebox.askyesno("Remove my decision", (
+                f"Remove the comment and decision from {gone} result(s)?" if gone else "Throw away what you typed?")
+                + ("\n\nWhat you typed and did not Apply is thrown away too." if gone and typed else ""), icon="warning", default="no", parent=self):
             return
         self.save_picks({key: None for key in self.selected_keys()}, stay=True)
 

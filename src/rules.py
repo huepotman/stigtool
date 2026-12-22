@@ -648,7 +648,7 @@ def evaluate(rule, outputs):
     Returns {"status", "reasons": [str], "marks": {command: {idx: tag}}, "evidence": [str]}
     """
     marks, reasons = {}, []
-    commands = [c for c in rule.get("commands", []) if c.strip()]
+    commands = [c for c in rule.get("commands") or [] if c.strip()]
     if not commands:
         return {"status": "not_reviewed", "reasons": ["Rule has no commands."], "marks": {}, "evidence": []}
     bad = [f"{c} ({(outputs[c].get('problem') or outputs[c]['status']) if c in outputs else 'missing'})"
@@ -717,7 +717,7 @@ def outcome_text(rule, status, devices=()):
 
 def test_outputs(test):
     """Saved test samples are stored as plain text per command."""
-    return {cmd: {"status": output_status(text), "text": text} for cmd, text in test.get("outputs", {}).items()}
+    return {cmd: {"status": output_status(text), "text": text} for cmd, text in (test.get("outputs") or {}).items()}
 
 
 def run_tests(rule):
@@ -732,7 +732,7 @@ def run_tests(rule):
 def activation_problems(rule):
     """Everything that must be fixed before a rule may be set Active."""
     errs = []
-    commands = [c for c in rule.get("commands", []) if c.strip()]
+    commands = [c for c in rule.get("commands") or [] if c.strip()]
     if not commands:
         errs.append("Add at least one show command.")
     conds = (rule.get("pass_logic") or {}).get("conditions") or []

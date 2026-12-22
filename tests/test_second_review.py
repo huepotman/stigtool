@@ -219,6 +219,56 @@ class Hurry(base.GuiCase):
         self.assertTrue(store._holds_secret(text))
         self.assertFalse(store._holds_secret({**text, "how": "regex", "text": r"snmp-server community \S+"}))
 
+    def test_pages_that_are_not_shown_come_to_rest(self):
+        app, tab = self.ready()
+        for size in ("760x560", "1024x700"):
+            app.geometry(size)
+            for page in (app.harden, app.fixes, app.groups, app.queue, app.assess):
+                app.nb.select(page)  # (at once, before the page before it is laid out)
+            for _ in range(400):  # events until nothing is left
+                if not app.tk.dooneevent(2 + 4 + 8 + 16 + 32):
+                    break
+            for tree in (t for t in self.lists(app) if not t.winfo_viewable()):
+                self.assertEqual(self.resizes(app, tree), 0, str(tree))
+
+    def lists(self, w):
+        return [c for c in w.winfo_children() if isinstance(c, gui.ttk.Treeview)] + [
+            t for c in w.winfo_children() for t in self.lists(c)]
+
+    def resizes(self, app, tree):
+        with mock.patch.object(type(tree), "column", side_effect=AssertionError("a hidden list was fitted")):
+            tree.event_generate("<Configure>")
+            app.update()
+        return 0
+
+    def test_remove_my_decision_asks_about_typed_text(self):
+        app, tab = self.ready()
+        tab.res_tree.selection_set(self.open_keys(tab)[0])
+        app.update()
+        gui.text_set(tab.comment, "typed")
+        asked = []
+        self.patch(gui.messagebox, "askyesno", lambda title, *x, **k: asked.append(title))
+        tab.reset()
+        self.assertEqual(asked, ["Remove my decision"])
+        self.assertEqual(gui.text_get(tab.comment).strip(), "typed")
+
+    def test_nothing_can_be_typed_for_nothing(self):
+        app, tab = self.ready()
+        tab.res_tree.selection_set([])
+        app.update()
+        self.assertEqual(str(tab.comment.cget("state")), "disabled")
+        tab.res_tree.selection_set(self.open_keys(tab)[0])
+        app.update()
+        self.assertEqual(str(tab.comment.cget("state")), "normal")
+
+    def test_a_closed_window_leaves_no_timers(self):
+        app, _ = self.ready()
+        win = gui.Window(app)
+        gui.ttk.Frame(win).after(50, lambda: self.fail("ran after its window was closed"))
+        n = len(app.tk.splitlist(app.tk.call("after", "info")))
+        win.destroy()
+        self.assertEqual(len(app.tk.splitlist(app.tk.call("after", "info"))), n - 1)
+
     def test_ctrl_enter_twice_applies_once(self):
         app, tab = self.ready()
         tab.comment.insert("1.0", "a real reason")
