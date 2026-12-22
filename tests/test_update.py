@@ -67,6 +67,25 @@ class CheckUpdate(unittest.TestCase):
         self.assertIn("was Open, now Not a Finding", text)
         self.assertIn("Saved test 'good'", text)
 
+    def test_one_device_of_several_differs(self):
+        run = store.load_run(self.run_file)
+        run["results"]["LAB"]["controls"][self.key]["per_device"]["LAB-1"]["status"] = "open"
+        store.save_run(run)
+        text = self.check()
+        self.assertIn("LAB-1 was Open, now Not a Finding", text)
+        self.assertNotIn("NOTHING TO LOOK AT", text)
+
+    def test_results_that_are_gone(self):
+        store.group_path("LAB").unlink()
+        self.assertIn("of group LAB", self.check())
+
+    def test_damaged_decisions_and_run(self):
+        store.decisions_path(self.run_file.stem).parent.mkdir(exist_ok=True)
+        store.decisions_path(self.run_file.stem).write_text('{"run', encoding="utf-8")
+        self.assertIn("decisions of the newest run cannot be read", self.check())
+        self.run_file.write_text('{"id', encoding="utf-8")
+        self.assertIn("The newest run cannot be read", self.check())
+
     def test_wrong_folder(self):
         with self.assertRaises(SystemExit):
             check_update.find_data(self.folder / "nowhere")

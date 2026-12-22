@@ -1,9 +1,11 @@
 """What the second usability review found: mistakes in a hurry, beginners, the keyboard, rules that check nothing."""
+import copy
 import json
 import unittest
 from unittest import mock
 
 import test_gui as base
+import assess
 import checklist
 import gui
 import rules as engine
@@ -34,6 +36,188 @@ class Hurry(base.GuiCase):
         tab.undo()
         self.assertEqual(get(), "first reason")
         self.assertEqual(store.load_run(store.run_path(app.run["id"]))["results"]["LAB"]["controls"][key]["reviewer_comment"], "first reason")
+
+    def decide(self, tab, key, comment, final=None):
+        tab.filter_var.set("All")
+        tab.show_results()
+        tab.res_tree.selection_set(key)
+        self.app.update()
+        if final:
+            tab.final_var.set(final)
+        gui.text_set(tab.comment, comment)
+        tab.last_saved = -9
+        tab.apply()
+        self.app.update()
+
+    def check(self, key):
+        """As it is on disk."""
+        return store.load_run(store.run_path(self.app.run["id"]))["results"]["LAB"]["controls"][key]
+
+    def mate(self, key, comment):
+        c = self.app.run["results"]["LAB"]["controls"][key]
+        with mock.patch.object(store, "current_user", lambda: "MATE"):
+            store.save_decisions(self.app.run["id"], "LAB", {key: assess.decision(c, "not_a_finding", comment)}, {}, force=True)
+
+    def open_keys(self, tab):
+        return [k for k, c in tab.results()["controls"].items() if c["recommended"] == "open"]
+
+    def test_undo_keeps_what_was_typed_for_the_next_check(self):
+        app, tab = self.ready()
+        a, b = self.open_keys(tab)[:2]
+        self.decide(tab, a, "wrong reason")
+        tab.res_tree.selection_set(b)
+        app.update()
+        gui.text_set(tab.comment, "typed for the next one")
+        tab.undo()
+        app.update()
+        self.assertEqual(self.check(a)["reviewer_comment"], "")
+        self.assertEqual(tab.pending["LAB", b][1], "typed for the next one")
+
+    def test_undo_gives_a_teammate_their_decision_back(self):
+        app, tab = self.ready()
+        a = self.open_keys(tab)[0]
+        tab.filter_var.set("All")
+        tab.show_results()
+        tab.res_tree.selection_set(a)
+        app.update()
+        self.mate(a, "MATE reason")
+        gui.text_set(tab.comment, "mine")
+        tab.last_saved = -9
+        tab.apply()
+        self.assertEqual(self.check(a)["reviewer_comment"], "mine")
+        tab.undo()
+        c = self.check(a)
+        self.assertEqual((c["reviewer_comment"], c["final"], c["decided_by"]), ("MATE reason", "not_a_finding", "MATE"))
+
+    def test_undo_can_be_tried_again_after_a_no(self):
+        app, tab = self.ready()
+        a = self.open_keys(tab)[0]
+        self.decide(tab, a, "first")
+        self.decide(tab, a, "second")
+        self.mate(a, "MATE reason")
+        self.patch(gui.messagebox, "askyesno", lambda title, *x, **k: title != "Decided by someone else")
+        tab.undo()
+        self.assertEqual(self.check(a)["reviewer_comment"], "MATE reason")
+        self.assertTrue(tab.last_apply)
+
+    def test_undo_does_not_hide_a_device_that_failed_since(self):
+        app, tab = self.ready()
+        a = self.open_keys(tab)[0]
+        self.decide(tab, a, "first")
+        self.decide(tab, a, "second")
+        c = app.run["results"]["LAB"]["controls"][a]
+        c["per_device"]["LAB-3"] = copy.deepcopy(next(iter(c["per_device"].values())))
+        self.patch(app, "sync_run", lambda: None)
+        tab.undo()
+        self.assertEqual(c["reviewer_comment"], "first")
+        self.assertTrue(c["recheck"] and assess.needs_decision(c))
+
+    def test_confirming_several_never_drops_a_picked_result(self):
+        app, tab = self.ready()
+        a, b = self.open_keys(tab)[:2]
+        self.decide(tab, b, "has a reason")
+        tab.res_tree.selection_set(a)
+        app.update()
+        tab.final_var.set(next(v for v in tab.final_box["values"] if v == "Not a Finding"))
+        gui.text_set(tab.comment, "fixed by hand yesterday")
+        tab.res_tree.selection_set([a, b])
+        app.update()
+        tab.last_saved = -9
+        tab.apply()
+        self.assertFalse(assess.has_decision(self.check(a)))
+        self.assertIn(("LAB", a), tab.pending)
+
+    def test_the_page_is_never_empty_in_a_tiny_window(self):
+        app, tab = self.ready()
+        app.geometry("1000x480+0+0")
+        app.update()
+        self.assertTrue(tab.tiny)
+        tab.setup_btn.invoke()
+        app.update()
+        tab.devices_btn.invoke()
+        app.update()
+        self.assertTrue(tab.run_paned.panes())
+        app.geometry("1300x900+0+0")
+        app.update()
+        self.assertIn(str(tab.rev_pane), tab.run_paned.panes())
+
+    def test_no_checklist_without_decisions_that_can_not_be_read(self):
+        app, tab = self.ready()
+        a = self.open_keys(tab)[0]
+        self.decide(tab, a, "a real reason")
+        path = store.decisions_path(app.run["id"])
+        good = path.read_text(encoding="utf-8")
+        path.write_text(good[:40], encoding="utf-8")
+        tab.refresh()
+        self.assertTrue(app.run.get("decisions_unreadable"))
+        with self.assertRaises(ValueError):
+            assess.write_package(app.run, "LAB", "A Reviewer", app.groups_db, app.rules_db, "ckl")
+        path.write_text(good, encoding="utf-8")
+        tab.refresh()
+        self.assertFalse(app.run.get("decisions_unreadable"))
+
+    def test_a_device_that_failed_meanwhile_is_not_signed_off_unseen(self):
+        app, tab = self.ready()
+        a = self.open_keys(tab)[0]
+        tab.res_tree.selection_set(a)
+        app.update()
+
+        def teammate():
+            c = app.run["results"]["LAB"]["controls"][a]
+            c["per_device"]["LAB-3"] = copy.deepcopy(next(iter(c["per_device"].values())))
+        self.patch(app, "sync_run", teammate)
+        self.assertFalse(app.decide("LAB", {a: ("open", "only these two")}, {}))
+        self.assertFalse(assess.has_decision(self.check(a)))
+
+    def test_out_of_date_results_are_never_a_finished_package(self):
+        app, tab = self.ready()
+        rule = next(r for r in app.rules_db["rules"] if r["state"] == "active")
+        store.modify_rule(rule["id"], lambda r: r.update(version=r.get("version", 1) + 1))
+        app.load_data()
+        for c in app.run["results"]["LAB"]["controls"].values():
+            c.update(assess.decision(c, c["final"] or "not_a_finding", "a reason"))
+        folder, _, _ = assess.write_package(app.run, "LAB", "A Reviewer", app.groups_db, app.rules_db, "ckl")
+        self.assertIn("REVIEW_REQUIRED", folder.name)
+        self.assertIn("OUT OF DATE", (folder / "group_assessment_summary.txt").read_text(encoding="utf-8"))
+        asked = []
+        self.patch(gui.messagebox, "askyesno", lambda title, text="", **k: asked.append(text))
+        tab.reviewer.set("A Reviewer")
+        tab.write(False)
+        self.assertTrue(any("Re-run now" in t for t in asked), asked)
+
+    def test_carried_comments_survive_another_rule(self):
+        app, tab = self.ready()
+        a = self.open_keys(tab)[0]
+        self.decide(tab, a, "a real reason")
+        new = copy.deepcopy(app.run)
+        c = new["results"]["LAB"]["controls"][a]
+        c.update(assess.no_decision(c), rule_id="R-OTHER")
+        self.assertGreaterEqual(assess.carry_decisions(app.run, new), 1)
+        self.assertEqual((c["reviewer_comment"], c["recheck"]), ("a real reason", True))
+
+    def test_a_folder_that_is_gone_is_not_an_empty_one(self):
+        app, tab = self.ready()
+        data, away = store.paths.data, store.paths.data.with_name("away")
+        data.rename(away)
+        with self.assertRaises(store.StoreError):
+            app.load_data()
+        with self.assertRaises(store.StoreError):
+            tab.reevaluate()
+        self.assertTrue(app.groups_db["groups"] and app.run["results"])
+        away.rename(data)
+        app.load_data()
+
+    def test_a_locked_view_file_keeps_its_settings(self):
+        self.ready()
+        store.save_my_view({"reviewer": "A Reviewer"})
+        with mock.patch.object(store, "load_json", side_effect=PermissionError):
+            store.save_my_view({"look": "dark"})
+        self.assertEqual(store.load_my_view().get("reviewer"), "A Reviewer")
+
+    def test_a_community_in_any_condition_is_warned_about(self):
+        text = {"check": "has", "how": "contains", "text": "snmp-server community S3cr3tX"}
+        self.assertTrue(store._holds_secret(text))
+        self.assertFalse(store._holds_secret({**text, "how": "regex", "text": r"snmp-server community \S+"}))
 
     def test_ctrl_enter_twice_applies_once(self):
         app, tab = self.ready()

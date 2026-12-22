@@ -60,7 +60,8 @@ nothing to import: the new version opens the same data.
    copy of the tool: everyone must use the same version.
 4. Start the tool, open a rule you know, then copy a **new collection script** and use that from now on.
 
-To go back, put the old `src`, `rules` and `main.py` back, and the copy of `data` if needed. Do not use *Import rules*
+To go back, put the old `src`, `rules` and `main.py` back, and the copy of `data` if needed. (The first version does not
+show review decisions made with this one: they are in a file of their own that it does not know.) Do not use *Import rules*
 for an update: that is for bringing rules in from another site.
 
 ## The two modes

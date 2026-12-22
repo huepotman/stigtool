@@ -400,12 +400,14 @@ def carry_decisions(old_run, run):
             if not prev:  # DISA re-issued the check under a new Vuln ID
                 prev = next((p for p in before.values() if c["rule_ver"] and p.get("rule_ver") == c["rule_ver"]
                              and p.get("stig_id") == c["stig_id"]), None)
-            if not prev or not has_decision(prev) or prev.get("rule_id") != c["rule_id"]:
+            if not prev or not has_decision(prev):
                 continue
-            same = prev["recommended"] == c["recommended"]
+            # (another rule answers it now: the comment comes along, the result does not)
+            same = prev["recommended"] == c["recommended"] and prev.get("rule_id") == c["rule_id"]
             c.update(reviewer_comment=prev.get("reviewer_comment", ""), recheck=True,
                      final=prev["final"] if same else c["recommended"],
                      reviewer_changed=bool(same and prev.get("reviewer_changed")))
+            c["decided"] = {"recommended": c["recommended"], "final": c["final"]}
             n += 1
     return n
 
@@ -695,7 +697,8 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
     recheck = [c for c in results["controls"].values() if review_reasons(c)]
     folder_name = f"{group_id}_{store.stamp()}"
     undecided = [c for c in results["controls"].values() if needs_decision(c)]
-    unfinished = bool(unresolved or recheck or undecided or new_stigs or run.get("unreadable"))
+    stale = out_of_date({**run, "results": {group_id: results}}, groups_db, rules_db, store.control_index())
+    unfinished = bool(unresolved or recheck or undecided or new_stigs or run.get("unreadable") or any(stale.values()))
     folder, n = store.paths.output / folder_name, 1
     while folder.exists() or folder.with_name(folder.name + "_REVIEW_REQUIRED").exists():  # two packages in the same second (e.g. two reviewers)
         n += 1
@@ -706,6 +709,10 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
         notes.append("These rule or group files could not be read when the run was evaluated, so other rules (or none) "
                      "may have answered their checks: " + ", ".join(run["unreadable"])
                      + ". Restore them (data/backups, the share's previous versions) and click 'Re-run now'.")
+    if any(stale.values()):
+        notes.append(f"These results may be OUT OF DATE: after they were made, the rules behind {stale['checks']} check(s) were "
+                     f"changed and {stale['devices']} device(s) moved to another group. Click 'Re-run now' and write the "
+                     "package again.")
     absent = missing_devices(run, groups_db).get(group_id)
     if absent:
         notes.append(f"{len(absent)} known device(s) of this group are NOT in this assessment (no output imported): "

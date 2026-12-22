@@ -90,16 +90,30 @@ def check(data):
     if not runs:
         out.append("NEWEST RUN: none")
     else:
-        run = store.load_run(runs[0])
-        before = {(g, k): (c.get("recommended"), c.get("final"), c.get("reviewer_comment"), c.get("rule_version"))
+        try:
+            run = store.load_run(runs[0])
+        except (store.StoreError, OSError, ValueError) as e:
+            run = None
+            out.append("NEWEST RUN: cannot be read")
+            problems.append(f"The newest run cannot be read, so its results were not compared: {e}")
+    if runs and run:
+        if run.get("decisions_unreadable"):
+            problems.append(f"The reviewers' decisions of the newest run cannot be read: {run['decisions_unreadable']}")
+        before = {(g, k): (c.get("recommended"), c.get("final"), c.get("reviewer_comment"),
+                           {h: r.get("status") for h, r in (c.get("per_device") or {}).items()})
                   for g, res in run.get("results", {}).items() for k, c in res["controls"].items()}
         stale = assess.out_of_date(run, groups, db, index)
         assess.evaluate_run(run, groups, db, index)
         after = {(g, k): c for g, res in run["results"].items() for k, c in res["controls"].items()}
         changed = [x for x in before if x in after and before[x][0] != after[x]["recommended"]]
+        gone = [x for x in before if x not in after]
+        # the group's result is the same, but not that of every device
+        moved = {x: [(h, was, after[x]["per_device"][h]) for h, was in before[x][3].items() if h in after[x]["per_device"]
+                     and after[x]["per_device"][h]["status"] != was] for x in before if x in after and x not in changed}
+        moved = {x: devices for x, devices in moved.items() if devices}
         lost = [x for x in before if before[x][2] and not (after.get(x) or {}).get("reviewer_comment")]
         out.append(f"NEWEST RUN: {run['id']} ({run.get('source_name')}), {len(run.get('devices', []))} devices: "
-                   f"{len(before) - len(changed)} of {len(before)} results are the same, "
+                   f"{len(before) - len(changed) - len(gone) - len(moved)} of {len(before)} results are the same, "
                    f"{sum(1 for v in before.values() if v[2])} review comments, {len(lost)} lost")
         if stale["checks"] or stale["devices"]:
             out.append("   (rules or groups were changed after this run, so some differences are not from the update)")
@@ -109,6 +123,13 @@ def check(data):
                         if r["status"] == c["recommended"]), "")
             problems.append(f"Result differs: {g} {c['vuln_id']}: was {assess.label(before[g, k][0])}, now "
                             f"{assess.label(c['recommended'])}. {str(why)[:300]}")
+        for (g, k), devices in moved.items():
+            h, was, now = devices[0]
+            problems.append(f"Same result, but not for every device: {g} {after[g, k]['vuln_id']}: {h} was {assess.label(was)}, now "
+                            f"{assess.label(now['status'])}" + (f" (and {len(devices) - 1} more devices)" if len(devices) > 1 else "")
+                            + f". {'; '.join(map(str, now.get('reasons') or []))[:300]}")
+        problems += [f"No result any more for {n} check(s) of group {g}: the group, its devices or a checklist is missing"
+                     for g, n in sorted(Counter(g for g, _ in gone).items())]
         problems += [f"Review comment not kept: {g} {k}" for g, k in lost]
     out += ["", "NOTHING TO LOOK AT: everything works the same with this version." if not problems else
             f"TO LOOK AT ({len(problems)}):"] + [f" - {p}" for p in problems]

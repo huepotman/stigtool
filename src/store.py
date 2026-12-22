@@ -155,10 +155,15 @@ def load_my_view():
 
 
 def save_my_view(change):
-    view = load_my_view()
-    view.update(change)
+    path = paths.logs / "my_view.json"
     try:
-        save_json(paths.logs / "my_view.json", view)
+        view = load_json(path, {})
+    except ValueError:  # damaged: start again
+        view = {}
+    except OSError:  # in use for a moment: rather lose this one change than all the others
+        return
+    try:
+        save_json(path, {**(view if isinstance(view, dict) else {}), **change})
     except OSError:
         pass
 
@@ -204,6 +209,7 @@ def read_json_cached(path):
     try:
         return _cached(path, os.stat(path))
     except FileNotFoundError:
+        _unreadable.pop(str(path), None)
         return None
     except OSError as e:
         _unreadable[str(path)] = str(e)
@@ -618,6 +624,14 @@ def mask_samples(rule):
     return dropped
 
 
+def _holds_secret(c):
+    """Does a condition spell out a password, key or community (and not just a pattern for one)?"""
+    regex = c.get("how") == "regex" or c.get("check") in ("pattern", "no_pattern")
+    hide = redact.redact_regex if regex else redact.redact_baseline
+    text = c.get("text") or ""
+    return hide(text) != text
+
+
 def export_rules(path, rules=None, report=None):
     """Write every rule (cleaned) plus the manual-only list to one JSON file. Returns the rule count.
     report: a dict that gets "samples_left_out" (see mask_samples)."""
@@ -629,10 +643,8 @@ def export_rules(path, rules=None, report=None):
     left_out = sum(mask_samples(r) for r in data["rules"])
     if report is not None:
         report["samples_left_out"] = left_out
-        report["secret_conditions"] = [
-            r["id"] for r in data["rules"] if any(
-                c.get("check") == "exact" and redact.redact(c.get("text") or "") != (c.get("text") or "")
-                for key in ("pass_logic", "na_logic") for c in (r.get(key) or {}).get("conditions", []))]
+        report["secret_conditions"] = [r["id"] for r in data["rules"] if any(
+            _holds_secret(c) for key in ("pass_logic", "na_logic") for c in (r.get(key) or {}).get("conditions", []))]
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     # One rule per line: still valid JSON, diff-friendly, and safe to copy / paste or split into parts.
     head = {k: v for k, v in data.items() if k != "rules"}
@@ -1081,7 +1093,10 @@ def _apply_decisions(run, stored):
 def merge_decisions(run):
     """Take over what teammates decided in this run since it was loaded."""
     path = decisions_path(run["id"])
-    return _apply_decisions(run, _checked_decisions(read_json_cached(path), path))
+    changed = _apply_decisions(run, _checked_decisions(read_json_cached(path), path))
+    if str(path) in _unreadable:  # nobody may write a checklist without the decisions in it
+        run["decisions_unreadable"] = f"{path} cannot be read.\n\n{_unreadable[str(path)]}"
+    return changed
 
 
 def save_decisions(run_id, group_id, changes, known, force=False):
@@ -1095,7 +1110,9 @@ def save_decisions(run_id, group_id, changes, known, force=False):
         conflicts = {k: items[k] for k in changes if k in items and items[k].get("token") != known.get(k)}
         if conflicts and not force:
             return conflicts, {}
-        saved = {k: {**d, "decided_by": current_user(), "decided_at": now(), "token": secrets.token_hex(6)}
+        # (an undo puts back whose decision it was)
+        saved = {k: {**d, "decided_by": d.get("decided_by") or current_user(), "decided_at": d.get("decided_at") or now(),
+                     "token": secrets.token_hex(6)}
                  for k, d in changes.items()}
         items.update(saved)
         save_json(path, stored)
@@ -1115,7 +1132,10 @@ def save_run(run):
         _apply_decisions(run, _checked_decisions(read_strict(path, None), path))
         run["saved_by"], run["saved_at"] = current_user(), now()
         save_json(run_path(run["id"]), run, indent=None)
-        save_json(paths.run_index / f"{run['id']}.json", run_summary(run))
+        try:
+            save_json(paths.run_index / f"{run['id']}.json", run_summary(run))
+        except OSError:
+            pass  # only makes the list of runs faster
     return run_path(run["id"]).stat().st_mtime
 
 
@@ -1145,7 +1165,10 @@ def list_run_summaries(limit=200):
         if not summary:  # made by an older version of the tool
             try:
                 summary = run_summary(load_run(path))
-                save_json(paths.run_index / path.name, summary)
+                try:
+                    save_json(paths.run_index / path.name, summary)
+                except OSError:
+                    pass  # made again the next time
             except (OSError, ValueError, KeyError, TypeError) as e:
                 summary = {"id": path.stem, "error": str(e) or type(e).__name__}
         out.append((path, summary))

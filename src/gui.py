@@ -1233,6 +1233,9 @@ class App(tk.Tk):
 
     # -- shared data
     def load_data(self):
+        if not store.paths.data.is_dir():  # not the same as 'there are no rules and groups'
+            raise store.StoreError(f"The data folder cannot be reached now:\n{store.paths.data}\n\nThe screen still shows what "
+                                   "was read last. Try again (F5) when the folder is there.")
         self.settings = store.load_settings()
         engine.set_port_roles(self.settings["port_roles"])
         self.rules_db = store.load_rules()
@@ -1327,19 +1330,23 @@ class App(tk.Tk):
         the fields of an earlier decision to put back},
         tokens {check: which earlier decision the reviewer was looking at}. Returns True when they were saved."""
         controls = lambda: self.run.get("results", {}).get(gid, {}).get("controls", {})
-        before = {k: controls()[k]["recommended"] for k in picks}
+        before = {k: store.decision_basis(controls()[k]) for k in picks}  # what the reviewer was looking at
         self.sync_run()
-        moved = [k for k in picks if k not in controls() or controls()[k]["recommended"] != before[k]]
+        moved = [k for k in picks if k not in controls() or store.basis_changed(controls()[k], before[k])]
         if moved:
             self.assess.refresh()
-            messagebox.showwarning("Results changed", f"A teammate re-ran this assessment and the suggested result "
-                                   f"of {len(moved)} of these checks changed. Nothing was saved: look at the new "
+            messagebox.showwarning("Results changed", f"A teammate re-ran this assessment, and the suggested result "
+                                   f"or the failing devices of {len(moved)} of these checks changed. Nothing was saved: look at the new "
                                    "result and Apply again.", parent=self)
             return False
         changes = {}
         for k, pick in picks.items():
             c = controls()[k]
+            if isinstance(pick, dict):  # an undo - of a decision that new output may have overtaken
+                pick = {**pick, "recheck": bool(pick.get("recheck")) or bool(pick.get("decided")) and store.basis_changed(c, pick["decided"])}
             changes[k] = pick if isinstance(pick, dict) else assess.no_decision(c) if pick is None else assess.decision(c, *pick)
+        kept = (*assess.no_decision({"recommended": ""}), "decided_by", "decided_at")
+        self.replaced = {k: {f: copy.deepcopy(controls()[k].get(f)) for f in kept} for k in picks}  # for 'Undo'
         conflicts, saved = store.save_decisions(self.run["id"], gid, changes, tokens)
         if conflicts:
             shown = [f"{controls()[k]['vuln_id']}: {assess.label(d.get('final'))} by {d.get('decided_by', '?')} at "
@@ -1352,6 +1359,8 @@ class App(tk.Tk):
                 self.assess.refresh()  # shows theirs
                 return False
             _, saved = store.save_decisions(self.run["id"], gid, changes, tokens, force=True)
+            for k, d in conflicts.items():
+                self.replaced[k] = {f: copy.deepcopy(d.get(f)) for f in kept}
         for k, d in saved.items():
             controls()[k].update(d)
         return True
@@ -1374,8 +1383,6 @@ class App(tk.Tk):
         place = store.load_my_view().get("place")
         if isinstance(place, dict) and self.run and place.get("run") == self.run["id"] \
                 and all(isinstance(place.get(k), list) for k in ("rows", "ticked")) and place.get("filter") in self.assess.FILTERS:
-            if place["filter"].startswith("Typed"):  # (that text was given up when the tool was closed)
-                place["filter"] = self.assess.FILTERS[0]
             self.assess.go_back({"waiting": False, "group": "", **place})
 
     def change_look(self):
@@ -1976,7 +1983,7 @@ class ReleaseCompareWindow(tk.Toplevel):
                 todo, tag = "NEW - needs a rule", "review"
             elif not rs:
                 todo, tag = "-", "info"
-            elif d["kind"] == "removed":
+            elif d["kind"] == "removed" and d["vuln_id"] not in current["controls"]:
                 todo, tag = "Retire rule (check removed)", "review"
             elif not is_current:
                 todo, tag = "(compare with current release)", "info"
@@ -2014,7 +2021,7 @@ class ReleaseCompareWindow(tk.Toplevel):
         d = self.selected()
         if not d:
             return select_first(self, "a check in the list")
-        if not d["new"]:
+        if not d["new"] and d["vuln_id"] not in self.app.index[self.stig_id]["controls"]:
             old = [r for r in assess.rules_for_control(self.app.rules_db, self.stig_id, d["vuln_id"])
                    if r.get("state") == "active" and len(store.rule_targets(r)) == 1]
             if not old:
@@ -2407,8 +2414,8 @@ class QueueTab(ttk.Frame):
             n = store.export_rules(path, report=report)
             left = report["samples_left_out"]
             if report["secret_conditions"]:
-                messagebox.showwarning("Export rules", "These rules have a password, key or community in a drift check's "
-                                       "baseline, and it IS in the file: " + ", ".join(report["secret_conditions"][:20])
+                messagebox.showwarning("Export rules", "These rules have a password, key or community in one of their "
+                                       "conditions, and it IS in the file: " + ", ".join(report["secret_conditions"][:20])
                                        + "\n\nReplace such a line with a pattern, e.g. re:snmp-server community .*")
             messagebox.showinfo("Export rules", f"{n} rules (and the manual-only list) written to\n{path}\n\n"
                                 "Author names and edit history are left out, and passwords, keys and communities in "
@@ -2435,6 +2442,7 @@ class QueueTab(ttk.Frame):
                 if not pick:
                     return
                 as_drafts = pick == options[0]
+            self.app.load_data()  # a teammate may have made the group or port role a rule needs
             rep = store.import_rules(path, as_drafts=as_drafts, check=self.does_not_work)
         except ValueError as e:
             return messagebox.showerror("Import rules", str(e))
@@ -2455,9 +2463,9 @@ class QueueTab(ttk.Frame):
         if roles:
             return f"it uses the port role(s) {', '.join(roles)}, which are not set here (Team settings > Port roles)"
         groups = {g["id"] for g in self.app.groups_db.get("groups", [])}
-        gone = [g for g in rule.get("groups") or [] if g not in groups]
-        if gone:
-            return f"it is only for device group(s) {', '.join(gone)}, which do not exist here"
+        wanted = rule.get("groups") or []
+        if wanted and not groups & set(wanted):
+            return f"it is only for device group(s) {', '.join(wanted)}, which do not exist here"
         failing = [t.get("name", "?") for t, _, ok in engine.run_tests(rule) if not ok]
         return f"its saved test(s) fail here: {', '.join(failing[:3])}" if failing else ""
 
@@ -5546,12 +5554,11 @@ class SiteValuesDialog(tk.Toplevel):
         self.head.pack(anchor="w")
         self.text = tk.Text(right, wrap="word", font=MONO, height=14)
         self.text.pack(fill="both", expand=True, pady=4)
-        b = ttk.Frame(right)
+        b = FlowFrame(right)
         b.pack(fill="x")
-        ttk.Button(b, text="Save value", command=self.save, style="Accent.TButton").pack(side="left")
-        self.reset_btn = ttk.Button(b, text="Remove value", command=self.remove)
-        self.reset_btn.pack(side="left", padx=6)
-        ttk.Button(b, text="New value...", command=self.new).pack(side="left")
+        b.add(ttk.Button(b, text="Save value", command=self.save, style="Accent.TButton"), padx=(0, 6))
+        self.reset_btn = b.add(ttk.Button(b, text="Remove value", command=self.remove), padx=(0, 6))
+        b.add(ttk.Button(b, text="New value...", command=self.new), padx=(0, 0))
         close = ttk.Frame(self)
         ttk.Button(close, text="Close", command=self.close).pack(side="left")
         pin_bottom(close, padx=10, pady=(0, 10))
@@ -6129,11 +6136,14 @@ class FixTab(ttk.Frame):
                 to_clipboard()
                 messagebox.showwarning("Rule deleted", f"{rule_id} was deleted by a teammate, so nothing was saved. The "
                                        "commands you typed are on the clipboard.")
+                return False
         except harden.FixChanged:
             to_clipboard()
             messagebox.showwarning("Changed by someone else", f"A teammate changed {rule_id} (its conditions or its fix "
                                    "commands) while you had it open. Nothing was saved. Their version is shown now; the "
                                    "commands you typed are on the clipboard.")
+            return False
+        return True
 
     def save(self, reviewed):
         r = self.current()
@@ -6159,7 +6169,7 @@ class FixTab(ttk.Frame):
         if reviewed and problems:
             return messagebox.showerror("Fix commands", "These cannot be marked reviewed yet:\n\n- "
                                         + "\n- ".join(problems))
-        self.store_fix(r["id"], reviewed)
+        done = self.store_fix(r["id"], reviewed)
         self.loaded = None
         order = [i for top in self.tree.get_children() for i in self.rules_under(top)]
         at = order.index(r["id"]) if r["id"] in order else 0
@@ -6173,7 +6183,9 @@ class FixTab(ttk.Frame):
             self.tree.see(go)
         self.show_rule()
         saved = f"Saved {r['id']} at {time.strftime('%H:%M')}."
-        self.review_label.configure(text=f"{saved} {self.review_label.cget('text') if go else ''}".strip())
+        if done:  # after the selection above has been shown, which writes this line too
+            self.after_idle(lambda: self.review_label.configure(
+                text=f"{saved} {self.review_label.cget('text') if go else ''}".strip()))
 
 
 # ---------------------------------------------------------------- run an assessment
@@ -6411,7 +6423,7 @@ class AssessTab(ttk.Frame):
         # (no results: no device has a group yet, so the devices are what matters)
         show, shown = not compact or self.open_devices.get() or not self.results(), str(self.dev_pane) in self.run_paned.panes()
         if show and not shown:
-            self.run_paned.insert(0, self.dev_pane, weight=0)
+            self.run_paned.insert(0 if self.run_paned.panes() else "end", self.dev_pane, weight=0)
             self.after_idle(self.run_keeper.apply)
         elif shown and not show:
             self.run_paned.forget(self.dev_pane)
@@ -6485,7 +6497,8 @@ class AssessTab(ttk.Frame):
             self.show_ticked()
         if place["group"] in self.group_box["values"]:
             self.group_var.set(place["group"])
-        self.filter_var.set(place["filter"])
+        # (text that was not applied was given up when the window was closed)
+        self.filter_var.set(self.FILTERS[0] if place["filter"].startswith("Typed") else place["filter"])
         self.show_results()
         rows = [r for r in place["rows"] if self.res_tree.exists(r)]
         if rows:
@@ -6910,6 +6923,7 @@ class AssessTab(ttk.Frame):
         if wrong:
             return messagebox.showerror("Not a SolarWinds output file", f"{os.path.basename(path)}: {wrong}\n\nThe current "
                                                                         "results were left as they were.")
+        self.app.load_data()  # a teammate may have moved devices to another group
         with busy(self):
             run = assess.import_solarwinds(path, self.app.groups_db, self.app.rules_db)
         if not run["devices"]:
@@ -6924,7 +6938,7 @@ class AssessTab(ttk.Frame):
                 f"None of the {len(run['devices'])} device(s) in {os.path.basename(path)} has output this tool knows. It was "
                 "probably another SolarWinds job.\n\nClick 'Copy collection script', run that script in SolarWinds, and import "
                 "its output. The current results were left as they were.")
-        self.app.sync_run()  # what teammates decided meanwhile can be brought over too
+        self.refresh()  # what teammates decided meanwhile can be brought over too (and is shown, also after a Cancel)
         old, how = self.app.run, "new"
         if old and old.get("results"):
             hosts = {d["host"].upper() for d in old["devices"]}
@@ -6963,6 +6977,8 @@ class AssessTab(ttk.Frame):
         self.waiting = False
         if not self.swap_run(run, fresh=how != "add"):
             return
+        self.open_setup.set(False)  # done with those steps: the results get the room
+        self.arrange()
         rows = self.device_rows()
         bad = [(d["host"], state) for d, _, _, state, tag in rows if tag == "bad"]
         nogroup = [h for h, m in run["membership"].items() if not m["group"]]
@@ -7067,6 +7083,7 @@ class AssessTab(ttk.Frame):
         if not run:
             return messagebox.showinfo("Re-run", "There are no results yet. Import a SolarWinds output file first.")
         self.remember_unapplied()
+        self.app.load_data()  # with the latest rules and groups - or not at all
         self.app.sync_run()
         run = copy.deepcopy(self.app.run)  # swapped in when it is finished, so nobody sees half of it
         with progress(self, "Checking device") as step:
@@ -7151,7 +7168,11 @@ class AssessTab(ttk.Frame):
     def confirm_own(self, keys, sel):
         """Several results, nothing typed and nothing picked: confirm each one with the comment it has already."""
         gid = self.group_var.get()
-        own = {k: self.pending.get((gid, k), (None, (c.get("reviewer_comment") or "").strip()))[1] for k, c in zip(keys, sel)}
+        typed = [c["vuln_id"] for k, c in zip(keys, sel) if (gid, k) in self.pending]
+        if typed:
+            return messagebox.showerror("Not applied yet", f"You typed something for {', '.join(typed[:6])}{'...' if len(typed) > 6 else ''} "
+                                        "and did not Apply it. Select each of them by itself and Apply or clear it first.")
+        own = {k: (c.get("reviewer_comment") or "").strip() for k, c in zip(keys, sel)}
         none = [c["vuln_id"] for k, c in zip(keys, sel) if not own[k]]
         if none:
             return messagebox.showerror("Reason needed", f"{len(none)} of these {len(sel)} results have no comment yet "
@@ -7184,13 +7205,16 @@ class AssessTab(ttk.Frame):
                                    f"({', '.join(results[k]['vuln_id'] for k in list(old)[:6])}{'...' if len(old) > 6 else ''})?",
                                    parent=self):
             return
+        self.remember_unapplied()
+        self.remember_several()
+        self.shown = self.many = None
         if self.group_var.get() != gid:
             self.group_var.set(gid)
             self.show_results()
         for k, (_, _, token) in old.items():
             self.tokens[gid, k] = token
-        self.save_picks({k: v[0] for k, v in old.items()}, stay=True)
-        self.last_apply = None
+        if self.save_picks({k: v[0] for k, v in old.items()}, stay=True, undo=True):
+            self.last_apply = None
 
     def reset(self):
         if not self.selected():
@@ -7216,25 +7240,25 @@ class AssessTab(ttk.Frame):
         now, before = time.monotonic(), getattr(self, "last_saved", -9)
         return now - before < 0.5
 
-    def save_picks(self, picks, stay=False):
+    def save_picks(self, picks, stay=False, undo=False):
+        """Returns True when they were saved."""
         gid = self.group_var.get()
         order = [k for k in self.res_tree.get_children()]
-        controls = self.results()["controls"]
-        before = {k: ({f: copy.deepcopy(controls[k].get(f)) for f in assess.no_decision(controls[k])}, controls[k]["recommended"])
-                  for k in picks if k in controls}
         if not self.app.decide(gid, picks, {k: self.tokens.get((gid, k)) for k in picks}):
             return
         controls = self.results()["controls"]
-        self.last_apply = self.app.run["id"], gid, {k: (*v, controls[k].get("token")) for k, v in before.items() if k in controls}
+        self.last_apply = self.app.run["id"], gid, {
+            k: (v, controls[k]["recommended"], controls[k].get("token")) for k, v in self.app.replaced.items()}
         texts = {p[1] for p in picks.values() if isinstance(p, tuple) and p[1]}
         if len(texts) == 1:
             self.last_comment = texts.pop()
         for key in picks:
-            self.pending.pop((gid, key), None)
+            if not undo:  # (what was typed since is not what is taken back)
+                self.pending.pop((gid, key), None)
             self.tokens.pop((gid, key), None)
         self.several.pop(self.many, None)
         for gid2, keys in list(self.several):  # each of them was applied by itself since
-            if gid2 == gid and keys & set(picks):
+            if gid2 == gid and keys & set(picks) and not undo:
                 left = frozenset(keys - set(picks))
                 value = self.several.pop((gid2, keys))
                 if left:
@@ -7256,6 +7280,7 @@ class AssessTab(ttk.Frame):
             self.comment.focus_set()
         else:
             (self.next_btn if self.next_btn.winfo_manager() else self.write_btn).focus_set()
+        return True
 
     def write(self, all_groups):
         run = self.app.run
@@ -7322,6 +7347,12 @@ class AssessTab(ttk.Frame):
         missing = sorted({self.app.short(s) for g in groups for s in assess.find_group(self.app.groups_db, g)["stigs"]
                           if fmt not in store.templates_for(s)})
         stop = []
+        stale = assess.out_of_date({**run, "results": {g: run["results"][g] for g in groups}}, self.app.groups_db,
+                                   self.app.rules_db, self.app.index)
+        stale = stale["checks"] or stale["devices"]
+        if stale:
+            stop.append("STOP: rules or groups were changed after these results were made, so they may be wrong. Choose No and "
+                        "click 'Re-run now' first (nothing is collected again).")
         if n:
             stop.append(f"STOP: {n} result(s) still need a decision" + (" (" + ", ".join(
                 f"{g}: {x}" for g, x in list(undecided.items())[:6] if x) + ")" if len(groups) > 1 else "")
@@ -7333,7 +7364,7 @@ class AssessTab(ttk.Frame):
             return messagebox.showerror("Nothing to write", f"The tool is set to write {checklist.FORMAT_LABELS[fmt]} files, and no "
                                         f"blank file of that kind was imported for {', '.join(missing[:6])}.\n\nImport one (1 "
                                         "Checklists, on the left), or change Team settings > Checklist output format.")
-        question = "Write an unfinished copy anyway?" if n else "Write the other checklists anyway?" if missing else \
+        question = "Write an unfinished copy anyway?" if n or stale else "Write the other checklists anyway?" if missing else \
             "Write the checklists?"
         if not messagebox.askyesno("Not finished" if stop else "Write the checklists", "\n\n".join(stop + [question])
                                    + "\n\n" + "\n".join(summary)
