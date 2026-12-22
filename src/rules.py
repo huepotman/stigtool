@@ -21,14 +21,21 @@ A condition is a dict:
             which are a team setting (default UPLINK / DOWNLINK / ACCESS, UNTRUSTED / TRUSTED, plus any roles
             the team adds).
   if_none   "fail" or "pass" when no sections are found
-  check     has | lacks | number | count | pattern | no_pattern
+  check     has | lacks | number | count | pattern | no_pattern | exact
   text, how, ignore_case   what to look for and how to match it
   op, value              comparison for number / count
+  order     only for check "exact": "same" when the lines must also be in the same order (default: any order)
+
+  check "exact" is the drift check: `text` is a block of configuration, and the output (or each section, without its
+  first line) must have exactly those lines - nothing missing, nothing extra. Indented lines are compared under the
+  line they belong to. A line starting with "re:" is a regular expression for the parts that differ per device.
 
 A "section" is a line plus the indented lines under it, which is how IOS / NX-OS
 configuration is laid out (line vty 0 4 -> transport input ssh, interface X -> ...).
 """
 import re
+from collections import OrderedDict
+from functools import lru_cache
 
 HOWS = ["contains", "starts with", "whole line", "regex"]
 SCOPES = {
@@ -43,6 +50,7 @@ CHECKS = {
     "count": "has a number of matching lines that is",
     "pattern": "matches multi-line pattern (advanced regex)",
     "no_pattern": "does NOT match multi-line pattern (advanced regex)",
+    "exact": "has EXACTLY these lines (drift check)",
 }
 OPS = {
     ">=": lambda a, b: a >= b,
@@ -58,7 +66,9 @@ OP_WORDS = {">=": "at least", "<=": "at most", "==": "exactly", "!=": "not", ">"
 TAG_ORDER = ["problem", "match", "section", "skipped"]
 
 INVALID_RE = re.compile(
-    r"^\s*(% ?(Invalid input|Incomplete command|Ambiguous command|Unknown command|Invalid command)"
+    r"^\s*(% ?(Invalid input|Incomplete command|Ambiguous command|Unknown command|Unrecognized command"
+    r"|Invalid command|Permission denied|Access denied)"
+    r"|(% ?|Error: ?)?((AAA |Command )?authorization failed|Command authorization (failed|denied))"
     r"|Line has invalid autocommand|Syntax error)", re.I | re.M)
 
 NEW_CONDITION = {
@@ -73,8 +83,14 @@ def output_status(text):
     return "invalid" if INVALID_RE.search(text or "") else "ok"
 
 
+@lru_cache(maxsize=64)
+def _split(text):
+    return tuple(re.sub(r"\r+\n", "\n", text).replace("\r", "\n").split("\n"))
+
+
 def split_lines(text):
-    return (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    """The lines of an output. The same few outputs are asked for by every rule, so recent answers are kept."""
+    return _split(text or "")
 
 
 # Port-role keywords (team setting, see set_port_roles). An interface is in a role when its description starts
@@ -203,6 +219,99 @@ def find_sections(lines, header_rx):
     return out
 
 
+_section_cache = OrderedDict()
+
+
+def _sections_of(text, lines, header_rx):
+    """find_sections for a whole output, kept for the next rule that asks for the same sections."""
+    key = (text, header_rx.pattern, header_rx.flags)
+    if key in _section_cache:
+        _section_cache.move_to_end(key)
+        return _section_cache[key]
+    found = _section_cache[key] = find_sections(lines, header_rx)
+    if len(_section_cache) > 256:
+        _section_cache.popitem(last=False)
+    return found
+
+
+# ---------------------------------------------------------------- the drift check ("exact")
+
+# Lines the device changes by itself; never part of a comparison.
+VOLATILE_RE = re.compile(r"^\s*(!.*|Building configuration.*|Current configuration ?:.*|ntp clock-period .*"
+                         r"|!?(Command|Time|Running configuration last done at): .*|end)?\s*$")
+
+
+def _tree(items):
+    """[(line index, line)] -> [(index, text, [children])], nesting by indentation. Blank lines, comments and lines
+    the device rewrites by itself are left out."""
+    root, stack = [], []
+    for i, line in items:
+        if VOLATILE_RE.match(line):
+            continue
+        depth, node = _indent(line), (i, " ".join(line.split()), [])
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        (stack[-1][1][2] if stack else root).append(node)
+        stack.append((depth, node))
+    return root
+
+
+def baseline_block(text, sectioned):
+    """The expected lines as a tree. For sections the first line (interface X, line vty 0 4) may be pasted too: a
+    single outermost line with everything else under it is the section header, which is not compared."""
+    tree = _tree(list(enumerate(split_lines(text))))
+    if sectioned and len(tree) == 1 and tree[0][2]:
+        return tree[0][2]
+    return tree
+
+
+def _compare(expected, actual, ordered, ignore_case, path=""):
+    """(missing [text], extra [(index, text)], matched [index], out of order [(index, text)])"""
+    def norm(t):
+        return t.lower() if ignore_case else t
+
+    left, missing, extra, matched, moved, pairs = list(actual), [], [], [], [], []
+    regexes = [e for e in expected if e[1].startswith("re:")]
+    for want in [e for e in expected if not e[1].startswith("re:")] + regexes:
+        if want[1].startswith("re:"):
+            rx = re.compile(want[1][3:].strip(), re.I if ignore_case else 0)
+            got = [a for a in left if rx.search(a[1])]
+        else:
+            got = [a for a in left if norm(a[1]) == norm(want[1])][:1]
+        if not got:
+            missing.append(path + want[1])
+        for a in got:
+            left.remove(a)
+            matched.append(a[0])
+            pairs.append((want[0], a))
+            m, e, ok, mv = _compare(want[2], a[2], ordered, ignore_case, f"{path}{a[1]} > ")
+            missing += m
+            extra += e
+            matched += ok
+            moved += mv
+    for a in left:
+        extra.append((a[0], path + a[1]))
+        extra += [(i, f"{path}{a[1]} > {t}") for i, t in _flat(a[2])]
+    if ordered:
+        last = -1
+        for want_i, a in sorted(pairs, key=lambda p: p[1][0]):
+            if want_i < last:
+                moved.append((a[0], path + a[1]))
+            last = max(last, want_i)
+    return missing, extra, matched, moved
+
+
+def _flat(nodes):
+    for i, t, kids in nodes:
+        yield i, t
+        yield from _flat(kids)
+
+
+def _some(items, n=10):
+    shown = "; ".join(_quote(t) for t in items[:n])
+    return shown + (f"; and {len(items) - n} more" if len(items) > n else "")
+
+
 def _quote(s):
     return f"'{s}'"
 
@@ -257,6 +366,10 @@ def describe_parts(cond):
         tail = f"has {OP_WORDS[c['op']]} {c['value']} line(s) that {what}"
     elif check == "pattern":
         tail = f"matches pattern {_quote(c['text'])}"
+    elif check == "exact":
+        n = sum(1 for _ in _flat(baseline_block(c["text"], c["scope"] != "all")))
+        tail = (f"has exactly the {n} baseline line(s)" + (" in the same order" if c.get("order") == "same" else "")
+                + ", nothing missing or extra")
     else:
         tail = f"does NOT match pattern {_quote(c['text'])}"
     return c['command'], where, tail
@@ -284,8 +397,16 @@ def condition_problems(cond, commands=None):
         if c["op"] not in OPS:
             errs.append(f"unknown comparison {c['op']!r}")
     try:
-        how = "regex" if c["check"] in ("pattern", "no_pattern") else c["how"]
-        matcher(c["text"], how, c["ignore_case"])
+        if c["check"] == "exact":
+            block = baseline_block(c["text"], c["scope"] != "all")
+            if c["text"].strip() and not block:
+                errs.append("the baseline has no configuration lines (only blank lines or comments)")
+            for _, t in _flat(block):
+                if t.startswith("re:"):
+                    re.compile(t[3:].strip())
+        else:
+            how = "regex" if c["check"] in ("pattern", "no_pattern") else c["how"]
+            matcher(c["text"], how, c["ignore_case"])
         if c["scope"] != "all":
             matcher(c["section"], c["section_how"], c["ignore_case"])
             for f in filter_lines(c.get("only")) + filter_lines(c["exclude"]):
@@ -304,6 +425,15 @@ def _check_unit(c, lines, idxs, rx):
     """Run the check over the given line indexes. Returns (ok, note, marks[(idx, tag)])."""
     check = c["check"]
     marks = []
+    if check == "exact":
+        missing, extra, matched, moved = _compare(
+            baseline_block(c["text"], c["scope"] != "all"), _tree([(i, lines[i]) for i in idxs]),
+            c.get("order") == "same", c["ignore_case"])
+        notes = [f"{len(items)} line(s) {what}: {_some(items)}" for what, items in (
+            ("missing", missing), ("extra", [t for _, t in extra]), ("out of order", [t for _, t in moved])) if items]
+        bad = [i for i, _ in extra + moved]
+        marks = [(i, "problem") for i in bad] + [(i, "match") for i in matched if i not in bad]
+        return not notes, "; ".join(notes) or "same as the baseline", marks
     if check in ("pattern", "no_pattern"):
         text = "\n".join(lines[i] for i in idxs)
         offsets, pos = [], 0
@@ -356,14 +486,14 @@ def eval_condition(cond, outputs):
     c = {**NEW_CONDITION, **cond}
     ev = outputs.get(c["command"])
     if not ev or ev.get("status") != "ok":
-        state = ev.get("status") if ev else "missing"
+        state = (ev.get("problem") or ev.get("status")) if ev else "missing"
         return {"ok": None, "note": f"no usable output for '{c['command']}' ({state})", "marks": {}}
     errs = condition_problems(c)
     if errs:
         return {"ok": None, "note": "rule error: " + "; ".join(errs), "marks": {}}
     lines = split_lines(ev.get("text", ""))
     how = "regex" if c["check"] in ("pattern", "no_pattern") else c["how"]
-    rx = matcher(c["text"], how, c["ignore_case"])
+    rx = matcher(c["text"], how, c["ignore_case"]) if c["check"] != "exact" else None
     if c["check"] in ("pattern", "no_pattern"):
         rx = re.compile(rx.pattern, rx.flags | re.M)
 
@@ -374,8 +504,8 @@ def eval_condition(cond, outputs):
     header_rx = matcher(c["section"], c["section_how"], c["ignore_case"])
     exclude_rxs = [line_filter(f, c["ignore_case"]) for f in filter_lines(c["exclude"])]
     only_rxs = [line_filter(f, c["ignore_case"]) for f in filter_lines(c.get("only"))]
-    marks, passed, failed, skipped = [], [], [], 0
-    for head, body in find_sections(lines, header_rx):
+    marks, passed, failed, skipped, drift = [], [], [], 0, []
+    for head, body in _sections_of(ev.get("text", ""), lines, header_rx):
         unit = [lines[i] for i in [head] + body]
         if not all(any(rx.search(line) for line in unit) for rx in only_rxs):
             continue
@@ -383,7 +513,9 @@ def eval_condition(cond, outputs):
             marks.append((head, "skipped"))
             skipped += 1
             continue
-        ok, _, unit_marks = _check_unit(c, lines, body, rx)
+        ok, unit_note, unit_marks = _check_unit(c, lines, body, rx)
+        if not ok and c["check"] == "exact":
+            drift.append(f"{lines[head].strip()} - {unit_note}")
         marks += unit_marks
         marks.append((head, "section" if ok or c["scope"] == "any" else "problem"))
         (passed if ok else failed).append(head)
@@ -392,7 +524,7 @@ def eval_condition(cond, outputs):
     if total == 0:
         ok = c["if_none"] == "pass"
         return {"ok": ok, "note": f"no matching sections found{skip_note} (counts as {'pass' if ok else 'fail'})",
-                "marks": {c["command"]: marks}}
+                "marks": {c["command"]: marks}, "no_sections": True}
     if c["scope"] == "every":
         ok = not failed
         note = f"{len(passed)} of {total} section(s) OK{skip_note}"
@@ -401,6 +533,8 @@ def eval_condition(cond, outputs):
     else:
         ok = bool(passed)
         note = f"{len(passed)} of {total} section(s) OK{skip_note}"
+    if drift and not ok:
+        note += " | " + " | ".join(drift[:5]) + (f" | and {len(drift) - 5} more section(s)" if len(drift) > 5 else "")
     # The first line of each failing section (e.g. "interface GigabitEthernet1/0/5") - used by hardening scripts.
     failed_sections = [lines[i].strip() for i in failed] if c["scope"] == "every" else []
     return {"ok": ok, "note": note, "marks": {c["command"]: marks}, "failed_sections": failed_sections}
@@ -430,7 +564,7 @@ def evaluate(rule, outputs):
     commands = [c for c in rule.get("commands", []) if c.strip()]
     if not commands:
         return {"status": "not_reviewed", "reasons": ["Rule has no commands."], "marks": {}, "evidence": []}
-    bad = [f"{c} ({outputs[c]['status'] if c in outputs else 'missing'})"
+    bad = [f"{c} ({(outputs[c].get('problem') or outputs[c]['status']) if c in outputs else 'missing'})"
            for c in commands if outputs.get(c, {}).get("status") != "ok"]
     if bad:
         return {"status": "not_reviewed", "reasons": ["No usable evidence for: " + ", ".join(bad)],
@@ -439,7 +573,7 @@ def evaluate(rule, outputs):
     if not pass_logic.get("conditions"):
         return {"status": "not_reviewed", "reasons": ["Rule has no conditions."], "marks": {}, "evidence": []}
 
-    status, failed_sections, failed_by_condition = None, [], {}
+    status, failed_sections, failed_by_condition, no_sections = None, [], {}, []
     na_logic = rule.get("na_logic") or {}
     if rule.get("na_enabled") and na_logic.get("conditions"):
         na_results = [eval_condition(c, outputs) for c in na_logic["conditions"]]
@@ -464,6 +598,8 @@ def evaluate(rule, outputs):
             label = {True: "PASS ", False: "FAIL ", None: "ERROR"}[r["ok"]]
             reasons.append(f"  {label}  {describe(cond)} - {r['note']}")
             _merge_marks(marks, r["marks"])
+            if r.get("no_sections"):
+                no_sections.append(str(n))
             if r["ok"] is False:
                 failed_sections += [h for h in r.get("failed_sections", []) if h not in failed_sections]
                 failed_by_condition[str(n)] = r.get("failed_sections", [])
@@ -479,7 +615,8 @@ def evaluate(rule, outputs):
             if len(shown) > 40:
                 evidence.append(f"     ... {len(shown) - 40} more line(s)")
     return {"status": status, "reasons": reasons, "marks": marks, "evidence": evidence,
-            "failed_sections": failed_sections, "failed_by_condition": failed_by_condition}
+            "failed_sections": failed_sections, "failed_by_condition": failed_by_condition,
+            "no_sections": no_sections}
 
 
 def outcome_text(rule, status, devices=()):

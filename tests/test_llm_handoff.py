@@ -46,7 +46,7 @@ class AnswerTests(unittest.TestCase):
         reply = "Here you go:\n```json\n" + json.dumps({
             "commands": [], "pass_mode": "any",
             "pass_conditions": [{"command": "show running-config", "scope": "every", "section": "line vty",
-                                 "exclude": ["transport input none", "re:^\s*shutdown"], "check": "number",
+                                 "exclude": ["transport input none", r"re:^\s*shutdown"], "check": "number",
                                  "text": "exec-timeout", "op": "<=", "value": 10, "colour": "red"}],
             "tests": [{"name": "good", "expected": "not_a_finding", "outputs": {"show running-config": "x"}},
                       {"name": "broken", "expected": "maybe"}]}) + "\n```\nThanks!"
@@ -54,7 +54,7 @@ class AnswerTests(unittest.TestCase):
         c = answer["pass_conditions"][0]
         self.assertEqual(answer["commands"], ["show running-config"])  # added from the condition
         self.assertEqual(answer["pass_mode"], "ANY")
-        self.assertEqual(c["exclude"], "transport input none\nre:^\s*shutdown")
+        self.assertEqual(c["exclude"], "transport input none\nre:^\\s*shutdown")
         self.assertEqual(c["value"], "10")
         self.assertEqual([t["name"] for t in answer["tests"]], ["good"])
         self.assertTrue(any("colour" in p for p in problems))

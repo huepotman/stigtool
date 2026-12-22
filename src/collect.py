@@ -11,16 +11,39 @@ Expected SolarWinds "Execute Command Script" output (see _resources/test_output1
 The generated script puts "! sources:" and "! CMD:" marker lines before every command, and
 these come back in the output, so each block of output can be tied to its command safely.
 If the markers are ever stripped, the echoed command line itself is used instead.
+
+A collection can fail half way (session dropped, command not authorised, paging left on). Output that is not
+trustworthy is never "ok": it gets another status and a "problem" that says why, and every rule that needs it is Not
+Reviewed. The script ends with an END_MARKER line, so output that stops before it is known to be cut off.
 """
 import datetime
 import hashlib
 import re
 
-from rules import output_status
+from rules import output_status, split_lines
 
 SEPARATOR_RE = re.compile(r"^\s*_{10,}\s*$")
 HEADER_RE = re.compile(r"^(?P<host>[^\s()]+)\s*\((?P<ip>[^()]*)\)\s*:\s*$")
+# A node name with spaces ("Building 5 Core (192.0.2.1):") only counts when a real address follows it.
+SPACED_HEADER_RE = re.compile(r"^(?P<host>[^\s()][^()]*?)\s*\((?P<ip>\d+(?:\.\d+){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:.]*)\)"
+                              r"\s*:\s*$")
 PROMPT_RE = re.compile(r"^[\w.\-]+(\([\w\-]+\))?[#>]\s?")
+END_MARKER = "! STIGTOOL END OF SCRIPT"
+HAS_END = "! end_marker: yes"
+
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]")
+# "--More--" and whatever the device sent to wipe it off the line again. The next line's own indentation stays.
+MORE_RE = re.compile(r" ?<?--+ ?More ?--+>?(?: ?\x08+ *\x08*| ?\r(?: *\r)?| {9}| (?= {0,3}\S))?", re.I)
+CONTROL_RE = re.compile(r"[\x00-\x07\x08\x0b\x0c\x0e-\x1f\x7f]")
+LOST_RE = re.compile(r"^\s*(ERROR ?:|% ?Connection (timed out|refused|reset|closed)|Connection (to \S+ )?"
+                     r"(refused|timed out|time-?out|closed|reset|lost)|(Request|Session|Command) timed out"
+                     r"|Timeout expired)", re.I)
+FULL_CONFIG_RE = re.compile(r"^sh(ow?)? (run\S*|start\S*)( all)?$", re.I)
+CONFIG_LINE_RE = re.compile(r"^(version |hostname |switchname |interface |line |feature |vrf |aaa |username )", re.M)
+# Commands that always print something; nothing at all means the collection failed. (Many others, such as
+# show access-lists, are properly empty when nothing is configured.)
+NEVER_EMPTY_RE = re.compile(r"^sh(ow?)? (run\S*|start\S*|ver\S*|clock|inventory|interfaces?|ip interface brief"
+                            r"|vlan( brief)?|module|boot\S*|processes.*|users)( all)?$", re.I)
 
 
 def build_script(command_sources, groups):
@@ -36,6 +59,7 @@ def build_script(command_sources, groups):
         "! STIGTOOL collection script",
         f"! script_id: {script_id}",
         f"! generated_at_utc: {now}",
+        HAS_END,
         f"! groups: {', '.join(groups)}",
         "! reviewer_notice: Evidence collection only; no automated compliance determination.",
         "",
@@ -45,7 +69,44 @@ def build_script(command_sources, groups):
         out.append(f"! CMD: {cmd}")
         out.append(cmd)
         out.append("")
+    out += [END_MARKER, ""]
     return "\n".join(out), script_id
+
+
+def clean_output(text):
+    """Undo what terminals and transfers add: odd line endings, paging prompts, colour codes, backspaces."""
+    text = ANSI_RE.sub("", re.sub(r"\r+\n", "\n", text or ""))
+    text = MORE_RE.sub("", text)
+    return CONTROL_RE.sub("", text.replace("\r", "\n"))
+
+
+def check_output(cmd, text):
+    """(status, problem) of one command's output: 'ok', or why it cannot be used as evidence."""
+    status = output_status(text)
+    if status != "ok":
+        return status, "the device refused the command"
+    lost = next((l.strip() for l in split_lines(text) if LOST_RE.match(l)), "")
+    if lost:
+        return "error", f"collection failed: {lost[:80]}"
+    cmd = " ".join(cmd.split())
+    if not text.strip():
+        return ("empty", "the command returned nothing") if NEVER_EMPTY_RE.match(cmd) else ("ok", "")
+    if FULL_CONFIG_RE.match(cmd):
+        if not CONFIG_LINE_RE.search(text):
+            return "invalid", "this is not a device configuration"
+        if re.search(r"^(interface|line) \S", text, re.M) and not re.search(r"^[ \t]+\S", text, re.M):
+            return "invalid", "the indentation was lost, so sections cannot be told apart"
+    if "|" not in cmd and re.search(r"^(Building configuration|Current configuration ?:)", text, re.M) \
+            and not re.search(r"^end\s*$", text, re.M):
+        return "incomplete", "the configuration is cut off (no 'end' line)"
+    return "ok", ""
+
+
+def _evidence(cmd, text, cut_off=False):
+    status, problem = check_output(cmd, text)
+    if cut_off and status == "ok":
+        status, problem = "incomplete", "the session ended before this command finished"
+    return {"status": status, "text": text, **({"problem": problem} if problem else {})}
 
 
 def _strip_prompt(line):
@@ -60,17 +121,34 @@ def _trim(lines):
     return lines
 
 
+def _is_echo(line, cmd):
+    """The device's echo of a command: with or without its prompt, extra spaces, or scrolled sideways ('$...')."""
+    typed, cmd = " ".join(_strip_prompt(line).split()), " ".join(cmd.split())
+    if typed == cmd:
+        return True
+    tail = typed.split("$", 1)[1].strip("\x08 ") if "$" in typed[:40] else ""
+    return len(tail) > 5 and cmd.endswith(tail)
+
+
+def _marker(line):
+    """The script's own '! ...' line in this output line (devices may echo it after their prompt), or ''."""
+    bare = _strip_prompt(line)
+    return bare if bare.startswith(("! CMD:", "! sources:", "! script_id:", HAS_END, END_MARKER)) else ""
+
+
 def _parse_device(host, body, expected):
-    device = {"host": host["host"], "ip": host["ip"], "status": "ok", "error": "",
+    device = {"host": " ".join(host["host"].split()), "ip": host["ip"], "status": "ok", "error": "",
               "script_id": "", "outputs": {}, "warnings": []}
-    has_markers = any(l.startswith("! CMD:") for l in body)
-    errors = [l.strip() for l in body if l.strip().upper().startswith("ERROR")]
+    markers = [_marker(l) for l in body]
+    has_markers = any(m.startswith("! CMD:") for m in markers)
+    errors = [l.strip() for l in body if l.strip().upper().startswith("ERROR") or LOST_RE.match(l)]
     if errors and not has_markers:
         device["status"] = "error"
         device["error"] = errors[0]
         return device
 
-    prompt_only = re.compile(rf"^{re.escape(host['host'])}(\([\w\-]+\))?[#>]\s*$", re.I)
+    short = re.escape(host["host"].split(".")[0])
+    prompt_only = re.compile(rf"^{short}[\w.\-]*(\([\w\-]+\))?[#>]\s*$", re.I)
     blocks, current, buf = [], None, []
 
     def flush():
@@ -78,17 +156,16 @@ def _parse_device(host, body, expected):
             blocks.append((current, list(buf)))
 
     known = set(expected or [])
-    for raw in body:
-        line = raw.rstrip("\r")
-        if line.startswith("! script_id:"):
-            device["script_id"] = line.split(":", 1)[1].strip()
+    for line, marker in zip(body, markers):
+        if marker.startswith("! script_id:"):
+            device["script_id"] = marker.split(":", 1)[1].strip()
             continue
         if has_markers:
-            if line.startswith("! CMD:"):
+            if marker.startswith("! CMD:"):
                 flush()
-                current, buf = line[6:].strip(), []
+                current, buf = marker[6:].strip(), []
                 continue
-            if line.startswith("! sources:"):
+            if marker:
                 flush()
                 current, buf = None, []
                 continue
@@ -101,20 +178,69 @@ def _parse_device(host, body, expected):
         if prompt_only.match(line.strip()):
             continue
         buf.append(line)
+    open_at_end = current is not None
     flush()
 
     for cmd, lines in blocks:
         lines = _trim(lines)
-        if lines and _strip_prompt(lines[0]) == cmd:  # device echo of the command
+        if lines and _is_echo(lines[0], cmd):
             lines = _trim(lines[1:])
-        text = "\n".join(lines)
         if cmd in device["outputs"]:
             device["warnings"].append(f"'{cmd}' appears more than once; last copy used")
-        device["outputs"][cmd] = {"status": output_status(text), "text": text}
-    if not device["outputs"]:
+        device["outputs"][cmd] = _evidence(cmd, "\n".join(lines))
+    # Did the session reach the end of the script? Decided per file in parse_output: some job setups do not send
+    # back the very last line for any device.
+    device["_ended"] = END_MARKER in markers if HAS_END in markers else None
+    device["_last"] = blocks[-1][0] if blocks and open_at_end else None
+    outputs = device["outputs"]
+    if not outputs:
         device["status"] = "error"
-        device["error"] = "No command output could be identified"
+        device["error"] = errors[0] if errors else "No command output could be identified"
+    elif len(outputs) > 2 and not any(o["text"].strip() for o in outputs.values()):
+        device["status"] = "error"
+        device["error"] = "Every command came back empty - the collection did not work on this device"
     return device
+
+
+def _header(chunk):
+    first = next((l.strip() for l in chunk if l.strip()), "")
+    return HEADER_RE.match(first) or SPACED_HEADER_RE.match(first)
+
+
+def _device_chunks(text):
+    """[(header match or None, lines)]. A line of underscores normally ends a device, but banners can contain one
+    too: when more of the script's marker lines follow before the next device, it was part of the output."""
+    chunks, chunk = [], []
+    for line in clean_output(text).split("\n"):
+        if SEPARATOR_RE.match(line):
+            chunks.append(chunk)
+            chunk = [line]  # kept, so a banner can be put back together
+        else:
+            chunk.append(line)
+    chunks.append(chunk)
+    parts = []
+    for c in chunks:
+        rest = c[1:] if c and SEPARATOR_RE.match(c[0]) else c
+        parts.append((_header(rest), c, rest))
+    out, i = [], 0
+    while i < len(parts):
+        head, _, rest = parts[i]
+        j = i + 1
+        if head:
+            nxt = next((k for k in range(j, len(parts)) if parts[k][0]), len(parts))
+            last = i
+            if END_MARKER not in map(_marker, rest):
+                for k in range(j, nxt):
+                    found = [m for m in map(_marker, parts[k][2]) if m]
+                    if any(m.startswith("! script_id:") for m in found):
+                        break  # another device's script starts here, its header was not recognised
+                    if found:
+                        last = k
+            rest = rest + [l for k in range(j, last + 1) for l in parts[k][1]]
+            j = last + 1
+        out.append((head, _trim(list(rest))))
+        i = j
+    return out
 
 
 def parse_output(text, expected_commands=None):
@@ -122,36 +248,47 @@ def parse_output(text, expected_commands=None):
 
     Returns {"devices": [device], "warnings": [str], "job_lines": [str]}
     device = {"host", "ip", "status": "ok"|"error", "error", "script_id",
-              "outputs": {command: {"status": "ok"|"invalid", "text"}}, "warnings"}
+              "outputs": {command: {"status": "ok"|"invalid"|"empty"|"error"|"incomplete", "text",
+                                    "problem": why it cannot be used}}, "warnings"}
     """
-    chunks, chunk = [], []
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if SEPARATOR_RE.match(line):
-            chunks.append(chunk)
-            chunk = []
-        else:
-            chunk.append(line)
-    chunks.append(chunk)
-
     devices, warnings, job_lines, seen = [], [], [], {}
-    for chunk in chunks:
-        lines = list(chunk)
-        while lines and not lines[0].strip():
-            lines.pop(0)
+    for m, lines in _device_chunks(text):
         if not lines:
             continue
-        m = HEADER_RE.match(lines[0].strip())
         if not m:
             job_lines += [l for l in lines if l.strip()]
+            if any(_marker(l).startswith("! CMD:") for l in lines):
+                warnings.append("Command output with no 'HOSTNAME (IP):' line above it was left out. It starts: "
+                                + lines[0].strip()[:60])
             continue
         device = _parse_device(m.groupdict(), lines[1:], expected_commands)
         key = device["host"].lower()
         if key in seen:
+            before = devices[seen[key]]
+            if device["status"] != "ok" and before["status"] == "ok":
+                warnings.append(f"{device['host']} appears more than once; the copy that failed was ignored")
+                continue
             warnings.append(f"{device['host']} appears more than once; last copy used")
             devices[seen[key]] = device
         else:
             seen[key] = len(devices)
             devices.append(device)
+
+    marked = [d for d in devices if d["_ended"] is not None]
+    none_ended = marked and not any(d["_ended"] for d in marked)
+    if none_ended:
+        warnings.append("No device sent back the script's last line, so a session that was cut off in its last "
+                        "command cannot be recognised. Look at the last command of each device.")
+    if any(d["_ended"] is None and d["script_id"] for d in devices):
+        warnings.append("Collected with an older collection script: a session that was cut off in its last command "
+                        "cannot be recognised. Generate the script again to get that check.")
+    for d in devices:
+        ended, last = d.pop("_ended"), d.pop("_last")
+        if ended is False and last and not none_ended:
+            d["outputs"][last] = _evidence(last, d["outputs"][last]["text"], cut_off=True)
+        bad = [f"{c} ({o['problem']})" for c, o in d["outputs"].items() if o["status"] not in ("ok", "invalid")]
+        if bad and d["status"] == "ok":
+            warnings.append(f"{d['host']}: not usable - " + "; ".join(bad))
     if not devices:
         warnings.append("No device sections found. Is this a SolarWinds 'Execute Command Script' output file?")
     return {"devices": devices, "warnings": warnings, "job_lines": job_lines}
