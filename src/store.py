@@ -657,9 +657,10 @@ def read_rules_export(path):
     return data
 
 
-def import_rules(path, as_drafts=False):
+def import_rules(path, as_drafts=False, check=None):
     """Add rules from an export file. Rules whose ID already exists here are left alone.
     as_drafts: active rules come in as drafts whose fix commands still need a review here.
+    check(rule): why an active rule does not work here ('' = it does); such a rule comes in as a draft.
 
     Returns {"added", "skipped", "manual_added"}.
     """
@@ -670,7 +671,7 @@ def import_rules(path, as_drafts=False):
     if bad:
         raise ValueError(f"{Path(path).name} has {len(bad)} rule(s) without a proper ID, STIG or Vuln ID "
                          f"(first: {bad[0]!r}). Nothing was imported.")
-    report = {"added": 0, "skipped": 0, "manual_added": 0, "second_rules": []}
+    report = {"added": 0, "skipped": 0, "manual_added": 0, "second_rules": [], "problems": []}
     ours = {(t["stig_id"], t["vuln_id"]) for r in load_rules()["rules"]
             if r.get("state") == "active" and not r.get("groups") for t in rule_targets(r)}
     for rule in data.get("rules", []):
@@ -688,6 +689,10 @@ def import_rules(path, as_drafts=False):
                 (t["stig_id"], t["vuln_id"]) in ours for t in rule_targets(rule)):
             rule["state"], rule["is_default"] = "draft", False  # the check has a rule here: never replace it unseen
             report["second_rules"].append(f"{rule['vuln_id']} ({rule['id']})")
+        problem = check(rule) if check and rule.get("state") == "active" else ""
+        if problem:
+            rule["state"], rule["is_default"] = "draft", False
+            report["problems"].append(f"{rule['vuln_id']} ({rule['id']}): {problem}")
         save_rule(rule, check=False)
         report["added"] += 1
     incoming = set(data.get("manual_controls", []))

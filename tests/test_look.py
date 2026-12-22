@@ -41,7 +41,7 @@ class Look(base.GuiCase):
         self.assertNotIn("changed", self.kinds()[1][3])
         next(iter(app.run["results"][gid]["controls"].values()))["final"] = "not_applicable"
         kinds, texts, _ = self.kinds()
-        self.assertEqual((kinds[3], texts[3]), ("warn", "Write (changed since - write again)"))
+        self.assertEqual((kinds[3], texts[3]), ("warn", "Write (write again: LAB)"))
         app.assess.wrote[app.run["id"], gid] = (app.assess.fingerprint(gid), False)
         self.assertEqual(self.kinds()[1][3], "Write (written, not finished)")
 
@@ -174,6 +174,18 @@ class Look(base.GuiCase):
         self.addCleanup(self.stop, after)
         after.update()
         self.assertEqual(after.page.get(), app.again["page"])
+
+    def test_the_window_stays_in_its_place(self):
+        app = self.loaded()
+        app.geometry("900x600+60+40")
+        app.update()
+        before = app.geometry()
+        app.look_var.set("light" if look.LOOK == "dark" else "dark")
+        app.change_look()
+        after = gui.App(app.again)
+        self.addCleanup(self.stop, after)
+        after.update()
+        self.assertEqual(after.geometry(), before)
 
     def test_the_look_stays_when_the_shared_folder_is_gone(self):
         app = self.loaded()

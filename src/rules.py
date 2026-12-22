@@ -141,8 +141,11 @@ def role_regex(text):
 
 def describe_filter(text):
     if is_role(text):
-        names = role_names(text)
+        names = [n.strip().lower() for n in text.strip()[5:].split(",") if n.strip()]
         words = [w for name in names for w in role_words(name)]
+        unknown = [n for n in names if n != "any" and n not in PORT_ROLES]
+        if unknown or not names:  # (a rule from another team: it must still be shown)
+            return f"the '{' / '.join(unknown)}' port role (NOT DEFINED HERE)"
         return (f"the {' / '.join(names)} port role{'s' if len(names) > 1 else ''} "
                 f"(description starting {' / '.join(words)})")
     return _quote(text)
@@ -378,6 +381,25 @@ def describe(cond):
     """One plain-English sentence for a condition."""
     command, where, tail = describe_parts(cond)
     return f"[{command}] {where} {tail}"
+
+
+def clarify(cond):
+    """What describe() leaves out and decides the result, for the person who writes the rule."""
+    c = {**NEW_CONDITION, **cond}
+    more = []
+    if c["check"] == "number":
+        more.append("every line that fits must have such a number, and there must be one")
+    if c["scope"] != "all":
+        more.append("if there is no such section: " + ("FAILS" if c["if_none"] == "fail" else "PASSES"))
+    return f"  ({'; '.join(more)})" if more else ""
+
+
+def unknown_roles(rule):
+    """The port roles a rule uses that this team has not defined."""
+    conds = [c for logic in ("pass_logic", "na_logic") for c in (rule.get(logic) or {}).get("conditions") or []]
+    texts = [f for c in conds for k in ("only", "exclude", "text") for f in filter_lines(c.get(k)) if is_role(f)]
+    names = {n.strip().lower() for f in texts for n in f.strip()[5:].split(",") if n.strip()}
+    return sorted(names - set(PORT_ROLES) - {"any"})
 
 
 def describe_parts(cond):

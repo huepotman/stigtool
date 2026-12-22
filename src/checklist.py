@@ -157,6 +157,16 @@ def _control(vuln_id, rule_ver, rule_id, severity, title, check, fix, status):
     }
 
 
+def filled_in(path):
+    """'' for a blank checklist, else whose answers are in it: a new checklist made from it would keep them."""
+    if detect_format(path) == "cklb":
+        host = (_load_cklb(path).get("target_data") or {}).get("host_name")
+    else:
+        host = _load_ckl(path).getroot().findtext("ASSET/HOST_NAME")
+    n = sum(c["template_status"] != "not_reviewed" for s in read_checklist(path)["stigs"] for c in s["controls"])
+    return ", ".join(([f"device {host.strip()}"] if (host or "").strip() else []) + ([f"{n} answered check(s)"] if n else []))
+
+
 def read_checklist(path):
     """Return {"format", "stigs": [{"stig_id", "family", "title", "release_info", "version", "controls"}]}"""
     fmt = detect_format(path)

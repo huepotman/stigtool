@@ -487,7 +487,7 @@ def list_scrollbar(frame, tree):
 
     def cover():
         high = next((y for y in range(8, 100) if tree.identify_region(20, y) != "heading"), 0)
-        band.place(relx=1, y=0, anchor="ne", width=bar.winfo_reqwidth(), height=high)
+        band.place(relx=1, y=0, anchor="ne", width=bar.winfo_reqwidth() + 2, height=high)
         bar.pack_configure(pady=(high, 0))
     tree.bind("<Configure>", under_headings, add="+")
 
@@ -500,7 +500,7 @@ class ScrolledText(tk.Text):
                               highlightcolor=ACCENT)
         self.vbar = ttk.Scrollbar(self.frame, orient="vertical")
         self.vbar.pack(side="right", fill="y")
-        super().__init__(self.frame, yscrollcommand=self.vbar.set, **{"highlightthickness": 0, **kw})
+        super().__init__(self.frame, yscrollcommand=self.vbar.set, **{"highlightthickness": 0, "takefocus": 1, **kw})
         self.bind("<FocusIn>", lambda e: self.frame.configure(highlightbackground=ACCENT), add="+")
         self.bind("<FocusOut>", lambda e: self.frame.configure(highlightbackground=BORDER), add="+")
         self.pack(side="left", fill="both", expand=True)

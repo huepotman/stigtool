@@ -344,6 +344,7 @@ def make_tree(parent, columns, height=10, selectmode="browse", tree_column=None)
     list_scrollbar(frame, tree)
     tree.pack(side="left", fill="both", expand=True)
     enable_sorting(tree)
+    tree.bind("<FocusIn>", lambda e: focus_first(tree), add="+")
     return frame, tree
 
 
@@ -412,7 +413,7 @@ def empty_hint(tree, text):
 def focus_first(tree):
     """The arrow keys work as soon as the list has the keyboard."""
     if not tree.focus() and tree.get_children():
-        tree.focus(tree.get_children()[0])
+        tree.focus((tree.selection() or tree.get_children())[0])
 
 
 def color_tags(tree, mapping):
@@ -554,7 +555,17 @@ def right_click_menu(tree, items):
         if row and row not in tree.selection():
             tree.selection_set(row)
         menu.tk_popup(event.x_root, event.y_root)
+
+    def by_key(_):
+        x, y, _, high = tree.bbox(tree.focus()) or (0, 0, 0, 0)
+        menu.tk_popup(tree.winfo_rootx() + x + 40, tree.winfo_rooty() + y + high)
+        return "break"
     tree.bind("<Button-3>", popup)
+    for key in ("<Shift-F10>", "<Menu>", "<App>"):  # the menu key has another name on Windows
+        try:
+            tree.bind(key, by_key)
+        except tk.TclError:
+            pass
     return menu
 
 
@@ -621,6 +632,17 @@ class ScrollFrame(ttk.Frame):
                 w.bind("<Configure>", lambda e: self.schedule(), add="+")
             if not isinstance(w, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Scrollbar)):
                 w.bind("<MouseWheel>", self.wheel, add="+")
+            w.bind("<FocusIn>", self.follow, add="+")
+
+    def follow(self, event):
+        """What gets the keyboard comes into view."""
+        w = event.widget
+        if not self.bar.winfo_manager() or w is self.canvas or not isinstance(w, tk.Misc):
+            return
+        top, room = w.winfo_rooty() - self.inner.winfo_rooty(), self.canvas.winfo_height()
+        seen, whole = self.canvas.canvasy(0), max(1, self.inner.winfo_height())
+        if top < seen or top + min(w.winfo_height(), room) > seen + room:
+            self.canvas.yview_moveto(max(0, top - 20 if top < seen else top + min(w.winfo_height(), room - 20) - room + 20) / whole)
 
     def wheel(self, event):
         if self.bar.winfo_manager():
@@ -908,10 +930,8 @@ class App(tk.Tk):
         self.again, back = None, again or {}
         use_look(back.get("look") or store.load_my_view().get("look"))
         self.configure(background=look.BG)
-        try:
-            self.attributes("-alpha", 0)  # not seen while it is being built, or it would flash up in light grey
-        except tk.TclError:
-            pass
+        if back:  # not seen while it is being built, or it would flash up in light grey
+            self.see_through(0)
         if back.get("place") and not back.get("zoomed"):
             self.geometry(back["place"])
         else:
@@ -967,13 +987,13 @@ class App(tk.Tk):
             self.harden.mode.set(mode)
             if group in self.harden.group_box["values"]:
                 self.harden.group_var.set(group)
+        else:
+            self.go_on()
         if back.get("page"):
             self.go_to(getattr(self, back["page"]))
-        self.update_idletasks()
-        try:
-            self.attributes("-alpha", 1)
-        except tk.TclError:
-            pass
+        if back:
+            self.update_idletasks()
+            self.see_through(1)
         self.after(200, self.warn_unreadable)
         if back.get("run") and (self.run or {}).get("id") != back["run"]:
             self.after(250, lambda: messagebox.showwarning("Assessment run", f"The run you had open ({back['run']}) is not there "
@@ -1054,8 +1074,8 @@ class App(tk.Tk):
         self.tidy_fixes()
         drafts_ = sum(1 for r in self.rules_db["rules"] if r.get("state") == "draft")
         messagebox.showinfo("Rules loaded", f"This looks like a new install, so the {rep['added']} rules shipped in "
-                                            f"{bundled.name} were loaded.\n\nImport your checklists (Set up and "
-                                            "rules > Checklists) - the rules attach to them by STIG and Vuln ID.\n\n"
+                                            f"{bundled.name} were loaded.\n\nImport your blank checklists (1 "
+                                            "Checklists, on the left) - the rules attach to them by STIG and Vuln ID.\n\n"
                                             f"{drafts_} of them are DRAFTS: they check nothing until you have "
                                             "tested and activated them (Rules page > Try drafts on real output).")
 
@@ -1098,6 +1118,9 @@ class App(tk.Tk):
         """While something is missing, the line next to the title says what to do next."""
         active = any(r.get("state") == "active" for r in self.rules_db["rules"])
         drafts_ = sum(1 for r in self.rules_db["rules"] if r.get("state") == "draft")
+        used = {s for g in self.groups_db.get("groups", []) for s in g["stigs"]}
+        if used and active:  # (rules of STIGs that no group has do not count)
+            active = any(row["automated"] for g in self.groups_db["groups"] for row in assess.coverage(g, self.rules_db, self.index))
         todo = ("import a blank checklist (1 Checklists, on the left)" if not self.index else
                 "create a device group (2 Device groups, on the left)" if not self.groups_db.get("groups") else
                 ("turn on rules - " + (f"{drafts_} drafts are waiting (3 Rules, on the left)" if drafts_ else
@@ -1285,7 +1308,8 @@ class App(tk.Tk):
         return True
 
     def decide(self, gid, picks, tokens):
-        """Save the reviewer's decisions of one group's checks: picks {check: (final, comment) or None to reset},
+        """Save the reviewer's decisions of one group's checks: picks {check: (final, comment), None to reset, or
+        the fields of an earlier decision to put back},
         tokens {check: which earlier decision the reviewer was looking at}. Returns True when they were saved."""
         controls = lambda: self.run.get("results", {}).get(gid, {}).get("controls", {})
         before = {k: controls()[k]["recommended"] for k in picks}
@@ -1293,14 +1317,14 @@ class App(tk.Tk):
         moved = [k for k in picks if k not in controls() or controls()[k]["recommended"] != before[k]]
         if moved:
             self.assess.refresh()
-            messagebox.showwarning("Results changed", f"A teammate re-ran this assessment and the recommended result "
+            messagebox.showwarning("Results changed", f"A teammate re-ran this assessment and the suggested result "
                                    f"of {len(moved)} of these checks changed. Nothing was saved: look at the new "
                                    "result and Apply again.", parent=self)
             return False
         changes = {}
         for k, pick in picks.items():
             c = controls()[k]
-            changes[k] = assess.no_decision(c) if pick is None else assess.decision(c, *pick)
+            changes[k] = pick if isinstance(pick, dict) else assess.no_decision(c) if pick is None else assess.decision(c, *pick)
         conflicts, saved = store.save_decisions(self.run["id"], gid, changes, tokens)
         if conflicts:
             shown = [f"{controls()[k]['vuln_id']}: {assess.label(d.get('final'))} by {d.get('decided_by', '?')} at "
@@ -1323,6 +1347,19 @@ class App(tk.Tk):
             self.tk.call("after", "cancel", job)
         self.run = None  # it can be large, and Tk keeps this object for a while
         super().destroy()
+
+    def see_through(self, alpha):
+        try:
+            self.attributes("-alpha", alpha)
+        except tk.TclError:
+            pass
+
+    def go_on(self):
+        """The same group and filter as when the tool was closed, if it is still the same run."""
+        place = store.load_my_view().get("place")
+        if isinstance(place, dict) and self.run and place.get("run") == self.run["id"] \
+                and all(isinstance(place.get(k), list) for k in ("rows", "ticked")) and place.get("filter") in self.assess.FILTERS:
+            self.assess.go_back({"waiting": False, "group": "", **place})
 
     def change_look(self):
         """Light <-> dark. Colours are read when a window is built, so the main window closes and main.py opens it again
@@ -1366,6 +1403,10 @@ class App(tk.Tk):
             return False
         for editor in list(self.open_editors):
             editor.release()
+        if self.run:
+            place = self.assess.place()
+            store.save_my_view({"place": {"run": self.run["id"], **{k: place[k] for k in ("waiting", "group", "filter", "rows",
+                                                                                          "ticked")}}})
         self.destroy()
         return True
 
@@ -1507,8 +1548,12 @@ class StepBar(ttk.Frame):
         elif left:
             groups = sum(1 for n in todo.values() if n)
             text[2] += f" ({left} to decide" + (f" in {groups} group{'s' if groups > 1 else ''}" if len(results) > 1 else "") + ")"
+        elif results and not (wrote and len(wrote) == len(results)):
+            blank = sum(1 for r in results.values() for c in r["controls"].values() if not c["rule_id"] and c["final"] is None)
+            if blank:
+                kinds[2], text[2] = "warn", text[2] + f" ({blank} not checked: no rule)"
         if changed:
-            kinds[3], text[3] = "warn", text[3] + " (changed since - write again)"
+            kinds[3], text[3] = "warn", text[3] + f" (write again: {', '.join(changed[:3])}{'...' if len(changed) > 3 else ''})"
         elif wrote and len(wrote) < len(results):
             text[3] += f" ({len(wrote)} of {len(results)} groups written)"
         elif unfinished:
@@ -1541,6 +1586,8 @@ class StepBar(ttk.Frame):
         if n == 1 and any(r[4] == "bad" or not r[1] for r in tab.device_rows()):  # the step names them: show them
             tab.open_devices.set(True)
             tab.open_one(tab.open_setup)
+            tab.dev_search.set("")
+            tab.dev_show.set(tab.DEVICE_SHOW[2 if any(r[4] == "bad" for r in tab.device_rows()) else 1])
             tab.dev_tree.focus_set()
         elif n < 2:
             tab.open_setup.set(True)
@@ -1668,7 +1715,21 @@ class ChecklistsTab(ttk.Frame):
     def do_import(self):
         files = filedialog.askopenfilenames(title="Choose STIG checklist file(s)",
                                             filetypes=[("STIG checklists", "*.ckl *.cklb"), ("All files", "*.*")])
-        report = []
+        report, filled = [], []
+        for f in files:
+            try:
+                what = checklist.filled_in(f)
+            except Exception:  # the import says what is wrong with it
+                continue
+            if what:
+                filled.append((f, f"{os.path.basename(f)}: {what}"))
+        if filled and not messagebox.askyesno(
+                "Not a blank checklist", "Already filled in:\n\n" + "\n".join(x for _, x in filled[:8]) + "\n\nThe tool needs a "
+                "BLANK checklist: in STIG Viewer, create a new checklist from the STIG and save it. The old answers in this one "
+                "would end up in every checklist the tool writes, also for checks it does not do.\n\nImport it anyway?",
+                icon="warning", default="no"):
+            files = [f for f in files if f not in [x for x, _ in filled]]
+        first = not store.list_catalogs()
         with busy(self):
             for f in files:
                 try:
@@ -1678,12 +1739,19 @@ class ChecklistsTab(ttk.Frame):
                     report.append(f"{os.path.basename(f)}: NOT imported - {e}")
         if report:
             self.app.reload()
+            formats = {c["format"] for c in store.list_catalogs()}
+            if first and len(formats) == 1 and self.app.output_format not in formats:
+                fmt = formats.pop()
+                store.set_setting("output_format", fmt)  # nothing could be written in the other one
+                self.app.reload()
+                report.append(f"The tool now writes {checklist.FORMAT_LABELS[fmt]} files, like the file you imported. "
+                              "(To change it: Team settings > Checklist output format.)")
             ImportReport(self, "\n\n".join(report))
 
     def do_remove(self):
         sel = self.tree.selection()
         if not sel or not sel[0].startswith("C|"):
-            return messagebox.showinfo("Remove", "Expand a STIG and right-click the specific file to remove.")
+            return messagebox.showinfo("Remove", "Open a STIG, select one file under it, then choose Remove this file.")
         tid = sel[0].split("|")[1]
         cat = next((c for c in store.list_catalogs() if c["id"] == tid), None)
         if cat and messagebox.askyesno("Remove file", f"Remove {cat['source_name']} "
@@ -1780,9 +1848,13 @@ class QuickStart(tk.Toplevel):
         t.tag_configure("h", font=TITLE, foreground=HEADING, spacing1=10, spacing3=6)
         t.tag_configure("step", font=STRONG, lmargin1=10, spacing1=6)
         t.tag_configure("text", lmargin1=36, lmargin2=36, spacing3=4)
-        t.insert("end", "Not sure where to start? Click 'Assessment' on the left and follow steps 1 to 4. If something is missing, "
-                        "the blue line at the top says what to do next.\n")
-        for head, steps in QUICK_START:
+        if not store.list_catalogs():
+            t.insert("end", "New here? First click '1 Checklists' on the left, then 2 and 3. After that, 'Assessment'. "
+                            "The blue line at the top always says what to do next.\n")
+        else:
+            t.insert("end", "Not sure where to start? Click 'Assessment' on the left and follow steps 1 to 4. If something is missing, "
+                            "the blue line at the top says what to do next.\n")
+        for head, steps in QUICK_START if store.list_catalogs() else QUICK_START[::-1]:
             t.insert("end", head + "\n", "h")
             for step, text in steps:
                 t.insert("end", step + "\n", "step")
@@ -1838,8 +1910,8 @@ class ReleaseCompareWindow(tk.Toplevel):
             if text:
                 ttk.Label(top, text=text).pack(side="left")
         self.only_rules = tk.BooleanVar(value=False)
-        ttk.Checkbutton(top, text="Only changes that affect rules", variable=self.only_rules,
-                        command=self.refresh).pack(side="left", padx=20)
+        ttk.Checkbutton(self, text="Only changes that affect rules", variable=self.only_rules,
+                        command=self.refresh).pack(anchor="w", padx=8, pady=(0, 4))
         self.summary = ttk.Label(self, text="", foreground=INK)
         self.summary.pack(fill="x", padx=8)
 
@@ -1926,8 +1998,17 @@ class ReleaseCompareWindow(tk.Toplevel):
         if not d:
             return select_first(self, "a check in the list")
         if not d["new"]:
-            return messagebox.showinfo("Open rule", "DISA removed this check, so there is nothing to open in the "
-                                                    "current release.", parent=self)
+            old = [r for r in assess.rules_for_control(self.app.rules_db, self.stig_id, d["vuln_id"])
+                   if r.get("state") == "active" and len(store.rule_targets(r)) == 1]
+            if not old:
+                return messagebox.showinfo("Open rule", "DISA removed this check, so there is nothing to open in the "
+                                                        "current release.", parent=self)
+            if messagebox.askyesno("Retire rule", f"DISA removed this check. Retire {', '.join(r['id'] for r in old)}? The rule is "
+                                   "kept, but no longer used.", parent=self):
+                for r in old:
+                    store.modify_rule(r["id"], lambda x: x.update(state="retired", is_default=False))
+                self.after_change()
+            return
         rs = assess.rules_for_control(self.app.rules_db, self.stig_id, d["vuln_id"])
         control = self.app.index[self.stig_id]["controls"].get(d["vuln_id"])
         if control:
@@ -2025,7 +2106,10 @@ class QueueTab(ttk.Frame):
                                                ("state", "State", 60), ("ver", "Rev", 40),
                                                ("used", "Used by", 160), ("tests", "Tests", 45),
                                                ("shared", "Shared", 150),
-                                               ("by", "Saved by", 150)], height=5)
+                                               ("by", "Saved by", 150)],
+                                       height=5)
+        self.bind("<Configure>", lambda e: e.widget is self and self.rule_tree.configure(
+            height=2 if e.height < 620 * text_scale(self) else 5))
         rf.pack(side="bottom", fill="x", before=rules_label)
         self.rule_tree.bind("<Double-1>", lambda e: self.edit_rule())
         btns = FlowFrame(right)
@@ -2335,7 +2419,7 @@ class QueueTab(ttk.Frame):
                 if not pick:
                     return
                 as_drafts = pick == options[0]
-            rep = store.import_rules(path, as_drafts=as_drafts)
+            rep = store.import_rules(path, as_drafts=as_drafts, check=self.does_not_work)
         except ValueError as e:
             return messagebox.showerror("Import rules", str(e))
         self.app.load_data()
@@ -2345,7 +2429,21 @@ class QueueTab(ttk.Frame):
                                             f"exist here (not overwritten, also if the file has a newer version of them). {rep['manual_added']} check(s) newly "
                                             "marked Manual only."
                             + (f"\n\n{len(rep['second_rules'])} came in as DRAFTS because the check already has an "
-                               "active rule here: " + ", ".join(rep["second_rules"][:15]) if rep["second_rules"] else ""))
+                               "active rule here: " + ", ".join(rep["second_rules"][:15]) if rep["second_rules"] else "")
+                            + (f"\n\n{len(rep['problems'])} came in as DRAFTS because they do not work here yet:\n"
+                               + "\n".join(rep["problems"][:10]) if rep["problems"] else ""))
+
+    def does_not_work(self, rule):
+        """Why an imported rule can not be used as it is with this team's groups and port roles, or ''."""
+        roles = engine.unknown_roles(rule)
+        if roles:
+            return f"it uses the port role(s) {', '.join(roles)}, which are not set here (Team settings > Port roles)"
+        groups = {g["id"] for g in self.app.groups_db.get("groups", [])}
+        gone = [g for g in rule.get("groups") or [] if g not in groups]
+        if gone:
+            return f"it is only for device group(s) {', '.join(gone)}, which do not exist here"
+        failing = [t.get("name", "?") for t, _, ok in engine.run_tests(rule) if not ok]
+        return f"its saved test(s) fail here: {', '.join(failing[:3])}" if failing else ""
 
     def starter_drafts(self):
         stig_id = self.stig_map.get(self.stig_var.get())
@@ -2398,14 +2496,14 @@ class ConditionList(ttk.Frame):
         self.min_lines, self.max_lines, self.selected, self.count = min_lines, max_lines, None, 0
         self.grow = grow  # False: the list is given its height by the layout instead of sizing itself
         frame, t = framed(self, lambda f: tk.Text(
-            f, wrap="word", height=min_lines, width=50, font=UI_FONT, cursor="arrow", padx=4, pady=4, highlightthickness=0,
+            f, wrap="word", height=min_lines, width=50, font=UI_FONT, cursor="arrow", takefocus=1, padx=4, pady=4, highlightthickness=0,
             selectbackground=FIELD, selectforeground=INK, inactiveselectbackground=FIELD, tabs=("2.6c",)))
         self.t = t
         frame.pack(fill="both", expand=True)
         sb = ttk.Scrollbar(frame, orient="vertical", command=t.yview)
         t.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")  # before the text, which would leave it no room
         t.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
         t.tag_configure("card", background=SUBGROUP_BG, lmargin1="0.2c", lmargin2="2.6c", rmargin="0.2c")
         t.tag_configure("head", font=STRONG, foreground=HEADING, spacing1=4, lmargin2="0.2c")
         t.tag_configure("label", foreground=MUTED)
@@ -2420,6 +2518,9 @@ class ConditionList(ttk.Frame):
         t.tag_configure("joinword", font=STRONG, foreground=WARN)
         t.configure(state="disabled")
         t.bind("<Button-1>", self.click)
+        t.bind("<FocusIn>", lambda e: self.move(0), add="+")
+        t.bind("<Up>", lambda e: self.move(-1))
+        t.bind("<Down>", lambda e: self.move(1))
         t.bind("<Double-1>", lambda e: (self.click(e), on_open(), "break")[-1])
         t.bind("<Return>", lambda e: (on_open(), "break")[-1] if self.selected is not None else None)
         if on_delete:
@@ -2481,6 +2582,14 @@ class ConditionList(ttk.Frame):
         self.paint()
         return "break"
 
+    def move(self, by):
+        """Up / Down: another condition."""
+        if self.count:
+            self.selected = 0 if self.selected is None else max(0, min(self.count - 1, self.selected + by))
+            self.paint()
+            self.t.see((self.t.tag_ranges(f"item{self.selected}") or ("1.0",))[0])
+        return "break"
+
     def paint(self):
         self.t.tag_remove("picked", "1.0", "end")
         if self.selected is not None:
@@ -2535,7 +2644,7 @@ class TryRulesWindow(tk.Toplevel):
         messagebox.showinfo("Collection script", f"A script for {len(sources)} show command(s) used by the drafts "
                                                  f"is on the clipboard (also saved to {path}).\n\nRun it in "
                                                  "SolarWinds on a few representative devices, save the output, "
-                                                 "import it on Run an assessment > 2. Import, then open Try drafts.",
+                                                 "then click '2. Import SolarWinds output...' in this window.",
                             parent=parent)
 
     def __init__(self, app):
@@ -2838,7 +2947,9 @@ class TryRulesWindow(tk.Toplevel):
             msg += (f"\n\nWARNING: {', '.join(unproven[:8])}{' ...' if len(unproven) > 8 else ''} has no saved sample that "
                     "should be Open, so nothing proves it can find a bad device.")
         if not ready:
-            return messagebox.showinfo("Activate", msg, parent=self)
+            return messagebox.showinfo("Activate", f"None of these can be activated yet. {not_ready[0][0]['id']}: "
+                                       f"{not_ready[0][1][0]}\n\nEach needs a sample of a device that passes and one that fails: "
+                                       "click 'Save samples as tests', or collect from more devices.", parent=self)
         if not messagebox.askyesno("Activate", msg, parent=self, **({"icon": "warning", "default": "no"} if unproven else {})):
             return
         for r, _ in ready:
@@ -3231,6 +3342,8 @@ class RuleEditor(tk.Toplevel):
         self.cmd_text = config_wrap(tk.Text(f, height=3, width=50, font=MONO))
         self.cmd_text.pack(fill="x")
         self.cmd_text.bind("<KeyRelease>", lambda e: self.commands_changed())
+        self.cmd_text.bind("<FocusIn>", lambda e: setattr(self, "cmds_before", self.commands()), add="+")
+        self.cmd_text.bind("<FocusOut>", lambda e: self.after_idle(self.command_renamed), add="+")
         ai = ttk.Frame(f)
         ai.pack(fill="x", pady=(4, 0))
         ttk.Button(ai, text="Ask an AI to write the conditions...", command=lambda: AiHandoffDialog(self)).pack(
@@ -3337,7 +3450,7 @@ class RuleEditor(tk.Toplevel):
         tf.rowconfigure(0, weight=1)
         tf.columnconfigure(0, weight=1)
         for tag, color in HIGHLIGHT.items():
-            self.sample_text.tag_configure(tag, background=color)
+            self.sample_text.tag_configure(tag, background=color, underline=tag == "problem", overstrike=tag == "skipped")
         self.sample_text.tag_raise("sel")
         self.sample_text.bind("<<Modified>>", self.sample_modified)
 
@@ -3345,7 +3458,8 @@ class RuleEditor(tk.Toplevel):
 
         for tag, text in (("match", "matched"), ("problem", "problem"),
                           ("section", "section OK"), ("skipped", "skipped")):
-            tk.Label(legend, text=f"  {text}  ", bg=HIGHLIGHT[tag]).pack(side="left", padx=2)
+            tk.Label(legend, text=f"  {text}  ", bg=HIGHLIGHT[tag], font=(
+                *UI_FONT, *(["underline"] if tag == "problem" else ["overstrike"] if tag == "skipped" else []))).pack(side="left", padx=2)
 
         verdict = ttk.Frame(f)
         ttk.Button(verdict, text="Save as a test...", command=self.save_test).pack(side="right")
@@ -3365,8 +3479,10 @@ class RuleEditor(tk.Toplevel):
         right_click_menu(self.test_tree, [("Load this test into the sample", self.load_selected_test),
                                           ("Change what it should be...", self.change_expected), None,
                                           ("Delete test", self.delete_test)])
-        fit_text(ttk.Label(tests, text="Double-click a test to load it. Right-click to change or delete it.",
-                           foreground=MUTED)).pack(fill="x", padx=8, pady=(0, 2))
+        self.test_tree.bind("<Return>", lambda e: self.load_selected_test())
+        more_button(tests, [("Load this test into the sample", self.load_selected_test),
+                            ("Change what it should be...", self.change_expected), None,
+                            ("Delete test", self.delete_test)], "Selected test...").pack(anchor="w", padx=4, pady=2)
         tests.pack(side="bottom", fill="x", pady=(6, 0))
         self.explain.pack(side="bottom", fill="x")
         verdict.pack(side="bottom", fill="x", pady=(6, 0))
@@ -3470,9 +3586,28 @@ class RuleEditor(tk.Toplevel):
             items = []
             for c in self.r[key]["conditions"]:
                 errs = engine.condition_problems(c, self.commands())
-                items.append((engine.describe_parts(c), errs[0] if errs else ""))
+                command, where, check = engine.describe_parts(c)
+                items.append(((command, where, check + engine.clarify(c)), errs[0] if errs else ""))
             lb.set_items(items, "AND" if mode.get() == "ALL" else "OR", compact=self.compact_var.get(),
                          one_command=len(self.commands()) <= 1)
+
+    def command_renamed(self):
+        """One command was corrected: the conditions and saved tests that use it can follow."""
+        before, now = getattr(self, "cmds_before", []), self.commands()
+        gone, new = [c for c in before if c not in now], [c for c in now if c not in before]
+        self.cmds_before = now
+        conds = [c for k in ("pass_logic", "na_logic") for c in self.r[k]["conditions"] if c.get("command") in gone]
+        tests = [x for x in self.r["tests"] if set(x.get("outputs") or {}) & set(gone)]
+        if len(gone) != 1 or len(new) != 1 or not (conds or tests) or not messagebox.askyesno(
+                "Show command", f"'{gone[0]}' is now '{new[0]}'. Use the new command in {len(conds)} condition(s) and "
+                f"{len(tests)} saved test(s) too?", parent=self):
+            return
+        for c in conds:
+            c["command"] = new[0]
+        for x in tests:
+            x["outputs"] = {new[0] if k == gone[0] else k: v for k, v in x["outputs"].items()}
+        self.commands_changed()
+        self.run_all_tests()
 
     def commands_changed(self):
         cmds = self.commands()
@@ -4135,7 +4270,9 @@ class AiHandoffDialog(tk.Toplevel):
         if not a:
             return
         r = ed.r
-        commands = ed.commands() + [c for c in a["commands"] if c not in ed.commands()]
+        # (replaced conditions use the answer's commands only: one left over would count as missing output)
+        commands = a["commands"] if replace and a["commands"] else \
+            ed.commands() + [c for c in a["commands"] if c not in ed.commands()]
         if replace:
             r["pass_logic"] = {"mode": a["pass_mode"], "conditions": a["pass_conditions"]}
             r["na_logic"] = {"mode": a["na_mode"], "conditions": a["na_conditions"]}
@@ -4457,6 +4594,12 @@ CONDITION_EXAMPLES = [
       "text": "exec-timeout 10 0\nlogging synchronous\ntransport input ssh"}),
     ("At least N matching lines - e.g. 2 'ntp server' lines",
      {"scope": "all", "check": "count", "how": "starts with", "text": "ntp server", "op": ">=", "value": "2"}),
+    ("One of two values must be there - e.g. one of our two NTP servers",
+     {"scope": "all", "check": "has", "how": "regex", "text": r"^ntp server (192\.0\.2\.1|192\.0\.2\.2)\b"}),
+    ("Nothing else than our values may be there - e.g. no other NTP server",
+     {"scope": "all", "check": "lacks", "how": "regex", "text": r"^ntp server (?!(192\.0\.2\.1|192\.0\.2\.2)\b)"}),
+    ("The banner must have our text - e.g. 'Authorized users only'",
+     {"scope": "all", "check": "pattern", "text": r"banner login \^C+\s*Authorized users only"}),
     ("Exactly N neighbors - e.g. 3 OSPF neighbors in FULL (show ip ospf neighbor)",
      {"scope": "all", "check": "count", "how": "contains", "text": "FULL", "op": "==", "value": "3"}),
 ]
@@ -4486,7 +4629,7 @@ class ConditionDialog(tk.Toplevel):
         self.ignore = tk.BooleanVar(value=bool(c["ignore_case"]))
 
         wrap = int(560 * text_scale(self))
-        scroll = ScrollFrame(self)
+        scroll = self.scroll = ScrollFrame(self)
         scroll.pack(fill="both", expand=True)
         f = ttk.Frame(scroll.inner, padding=12)
         f.pack(fill="both")
@@ -4660,6 +4803,17 @@ class ConditionDialog(tk.Toplevel):
         if c["check"] == "number" and c["op"] in ("<=", "<") and c["text"].strip().startswith("exec-timeout"):
             return ("'exec-timeout 0 0' means it NEVER times out, and 0 is a low number. Add a second condition that forbids "
                     "it (see 'Start from an example')."), None
+        text = c["text"].strip()
+        if c["check"] not in ("exact", "pattern", "no_pattern") and c["how"] != "regex":
+            if "\n" in text:
+                return "Each line of the output is looked at by itself, so a text of several lines never matches.", None
+            if re.search(r"\.[*+]|\\[dswb]|\(.*\|.*\)", text):
+                return "Characters like .* and (a|b) are taken literally here. Choose 'regex' if they are meant as a pattern.", None
+            if re.search(r"<[A-Z][A-Z0-9_]*>", text):
+                return "Site values like <NTP_1> only work in fix commands. Type the real value here.", None
+            if c["how"] in ("starts with", "contains") and re.search(r"\d\.\d+\.\d+\.\d{1,2}$", text):
+                return (f"This also matches longer addresses, like {text.split()[-1]}9. If nothing follows the address on the line, "
+                        "choose 'whole line'."), None
         if c["check"] == "exact":
             for line in c["text"].splitlines():
                 s = line.strip()
@@ -4724,6 +4878,8 @@ class ConditionDialog(tk.Toplevel):
         self.v["if_none"].set("counts as FAIL" if c["if_none"] == "fail" else "counts as PASS")
         self.ignore.set(bool(c["ignore_case"]))
         self.update_view()
+        self.scroll.natural_size()
+        size_window(self, 0, 0, self.master.winfo_toplevel())
 
     def port_choice(self):
         mode = next(k for k, v in PORT_MODES.items() if v == self.port_mode.get())
@@ -4786,7 +4942,7 @@ class ConditionDialog(tk.Toplevel):
         self.tip_btn.pack(anchor="w", pady=4) if self.hidden else self.tip_btn.pack_forget()
         self.tip.grid() if text else self.tip.grid_remove()
         self.help.configure(text=CHECK_HELP[c["check"]])
-        self.preview.configure(text=engine.describe(c))
+        self.preview.configure(text=engine.describe(c) + engine.clarify(c))
         self.errors.configure(text="\n".join(f"- {e}" for e in self.problems(c)))
 
     def ok(self):
@@ -5089,7 +5245,9 @@ class GroupDialog(tk.Toplevel):
         self.added = set()      # hostnames to move into this group by hand on save
         self.removed = set()    # hostnames moved in by hand earlier, to release on save
 
-        f = ttk.Frame(self, padding=10)
+        scroll = ScrollFrame(self)
+        scroll.pack(fill="both", expand=True)
+        f = ttk.Frame(scroll.inner, padding=10)
         f.pack(fill="both", expand=True)
         step = lambda n, text: ttk.Label(f, text=f"Step {n}.  {text}", font=STRONG).pack(
             anchor="w", pady=(10, 2))
@@ -5110,13 +5268,14 @@ class GroupDialog(tk.Toplevel):
         self.desc_var = tk.StringVar(value=self.group.get("description", ""))
         ttk.Entry(row2, textvariable=self.desc_var, width=80).pack(side="left", padx=4)
 
+        low = screen_area(self)[3] < 800 * text_scale(self)
         step(2, "Tick every STIG these devices must be assessed against (click a row to tick / untick)")
         team = app.output_format
         ttk.Label(f, text=f"The team writes {checklist.FORMAT_LABELS[team]} files (Team settings menu). A STIG with no "
                           "file in that format is marked ! - import that file on the Checklists page.",
                   foreground=MUTED).pack(anchor="w")
         sf, self.stig_tree = make_tree(f, [("use", "Use", 45), ("stig", "STIG", 330), ("rel", "Release", 160),
-                                           ("fmt", "Imported as", 230), ("auto", "Automated", 110)], height=6)
+                                           ("fmt", "Imported as", 230), ("auto", "Automated", 110)], height=3 if low else 6)
         sf.pack(fill="x")
         color_tags(self.stig_tree, {"missing": "warn"})
         self.stig_tree.tag_configure("missing", foreground=BAD)
@@ -5133,13 +5292,13 @@ class GroupDialog(tk.Toplevel):
         dev.rowconfigure(1, weight=1)
         ttk.Label(dev, text="Hostname patterns, one per line.\n* means 'anything'. Examples:\n  *-ACCESS\n  SITE-1?-AS*",
                   justify="left").grid(row=0, column=0, sticky="w")
-        self.patterns = tk.Text(dev, height=6, width=30, font=MONO)
+        self.patterns = tk.Text(dev, height=3 if low else 6, width=30, font=MONO)
         self.patterns.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
         self.patterns.insert("1.0", "\n".join(self.group.get("patterns", [])))
         self.patterns.bind("<KeyRelease>", lambda e: self.update_preview())
         self.id_var.trace_add("write", lambda *a: self.update_preview())
         ttk.Label(dev, text="Devices that will be in this group (live preview):").grid(row=0, column=1, sticky="sw")
-        pf, self.preview = make_tree(dev, [("host", "Hostname", 200), ("why", "Why", 300)], height=8,
+        pf, self.preview = make_tree(dev, [("host", "Hostname", 200), ("why", "Why", 300)], height=3 if low else 8,
                                      selectmode="extended")
         pf.grid(row=1, column=1, sticky="nsew")
         color_tags(self.preview, {"hand": "changed", "lost": "warn"})
@@ -5160,6 +5319,7 @@ class GroupDialog(tk.Toplevel):
         pin_bottom(b, padx=10, pady=(0, 10))
         self.update_preview()
         self.opened_as = self.fingerprint()
+        scroll.bind_wheel()
         show_modal(self, app, 1050, 760)
 
     def fingerprint(self):
@@ -5222,6 +5382,9 @@ class GroupDialog(tk.Toplevel):
     @staticmethod
     def pattern_hint(g, db):
         hosts = [h.upper() for h in db["known_devices"]]
+        if not hosts:
+            exact = [p for p in g["patterns"] if "*" not in p and "?" not in p]
+            return f"\n'{exact[0]}' is only a device with exactly this name. For all names with it: *{exact[0]}*" if exact else ""
         for p in g["patterns"]:
             if "*" not in p and "?" not in p and not any(fnmatch.fnmatch(h, p.upper()) for h in hosts):
                 near = f"{p}*" if any(h.startswith(p.upper()) for h in hosts) else \
@@ -5706,37 +5869,38 @@ class FixTab(ttk.Frame):
         self.head = fit_text(ttk.Label(right, text="", font=STRONG))
         self.head.pack(fill="x")
         # On a small screen the text boxes give way, the read-only ones first; the buttons always stay in view.
-        boxes = ttk.Frame(right)
-        boxes.pack(fill="both", expand=True, pady=(6, 0))
+        scroll = ScrollFrame(right)
+        scroll.pack(fill="both", expand=True, pady=(6, 0))
+        boxes = ttk.Frame(scroll.inner)
+        boxes.pack(fill="both", expand=True)
         boxes.columnconfigure((0, 1), weight=1, uniform="fix")
-        for row, weight in ((1, 4), (3, 4), (5, 3)):
+        for row, weight in ((1, 3), (3, 4), (5, 4)):  # the commands first: what is approved must be in view
             boxes.rowconfigure(row, weight=weight)
-        for row, least in ((1, 58), (3, 42), (5, 60)):  # what is approved can always be seen
-            boxes.rowconfigure(row, minsize=int(least * text_scale(self)))
         fit_text(ttk.Label(boxes, text="What the rule checks ('{each failing section of condition N}' refers to these "
-                                       "numbers):")).grid(row=0, column=0, columnspan=2, sticky="we")
-        self.logic = ScrolledText(boxes, height=6, wrap="word", font=UI_FONT)
-        self.logic.grid(row=1, column=0, columnspan=2, sticky="nsew")
-        ttk.Label(boxes, text="STIG fix text (for reference):").grid(row=2, column=0, columnspan=2, sticky="w",
+                                       "numbers):")).grid(row=2, pady=(6, 0), column=0, columnspan=2, sticky="we")
+        self.logic = ScrolledText(boxes, height=3, wrap="word", font=UI_FONT)
+        self.logic.grid(row=3, column=0, columnspan=2, sticky="nsew")
+        ttk.Label(boxes, text="STIG fix text (for reference):").grid(row=4, column=0, columnspan=2, sticky="w",
                                                                      pady=(6, 0))
-        self.stig_fix = ScrolledText(boxes, height=5, wrap="word", font=UI_FONT)
-        self.stig_fix.grid(row=3, column=0, columnspan=2, sticky="nsew")
+        self.stig_fix = ScrolledText(boxes, height=2, wrap="word", font=UI_FONT)
+        self.stig_fix.grid(row=5, column=0, columnspan=2, sticky="nsew")
         fit_text(ttk.Label(boxes, text="LOW-IMPACT fix (banners, logging, archive...):")).grid(
-            row=4, column=0, sticky="we", pady=(6, 0))
+            row=0, column=0, sticky="we")
         fit_text(ttk.Label(boxes, text="IMPACTFUL fix (AAA, SSH, vty, ports, STP, SNMP...):")).grid(
-            row=4, column=1, sticky="we", pady=(6, 0))
-        self.fix_low = config_wrap(tk.Text(boxes, height=8, width=30, font=MONO))
-        self.fix_low.grid(row=5, column=0, sticky="nsew", padx=(0, 4))
-        self.fix_high = config_wrap(tk.Text(boxes, height=8, width=30, font=MONO))
-        self.fix_high.grid(row=5, column=1, sticky="nsew")
+            row=0, column=1, sticky="we")
+        self.fix_low = config_wrap(tk.Text(boxes, height=4, width=30, font=MONO))
+        self.fix_low.grid(row=1, column=0, sticky="nsew", padx=(0, 4))
+        self.fix_high = config_wrap(tk.Text(boxes, height=4, width=30, font=MONO))
+        self.fix_high.grid(row=1, column=1, sticky="nsew")
         for box in (self.fix_low, self.fix_high):
             box.tag_configure("value_set", background=GOOD_BG, foreground=GOOD)
             box.tag_configure("value_unset", background=WARN_BG, foreground=WARN, underline=True)
             box.tag_raise("sel")
             box.bind("<KeyRelease>", lambda e, w=box: self.mark_values(w), add="+")
         hint = ttk.Frame(right)
-        hint.pack(side="bottom", fill="x", pady=(2, 0), before=boxes)
-        help_label(hint, "<NAME> = a site value: green is filled in, yellow is not set yet.",
+        hint.pack(side="bottom", fill="x", pady=(2, 0), before=scroll)
+        self.after_idle(scroll.bind_wheel)
+        help_label(hint, "<NAME> = a site value. Underlined: not set yet.",
                    "Site values are kept in Team settings > Site values (e.g. <DOD_BANNER>). A fix with one that is not set "
                    "is left out of the scripts. A line '{each failing section}' followed by indented commands "
                    "repeats them under every interface / section that failed on the device; '{each failing "
@@ -6054,7 +6218,9 @@ class AssessTab(ttk.Frame):
         df.pack(fill="both", expand=True)
         color_tags(self.dev_tree, {"bad": "bad", "nogroup": "warn", "ok": "good"})
         self.dev_tree.bind("<<TreeviewSelect>>", lambda e: self.show_dev_selection())
-        right_click_menu(self.dev_tree, [("Change group of selected devices...", self.change_group)])
+        right_click_menu(self.dev_tree, [("Change group of selected devices...", self.change_group),
+                                         ("Copy the names of the selected devices", self.copy_devices)])
+        self.dev_tree.bind("<Control-c>", lambda e: self.copy_devices())
 
         self.rev_pane = rev = ttk.LabelFrame(paned, text=" 3. Review - the tool suggests a result, you decide ")
         paned.add(rev, weight=3)
@@ -6095,6 +6261,7 @@ class AssessTab(ttk.Frame):
         color_tags(self.res_tree, STATUS_ROW)
         inner.add(rf, weight=3)
         self.res_tree.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
+        self.next_btn = ttk.Button(self.res_tree, style="Accent.TButton")
         side = ttk.Frame(inner)
         inner.add(side, weight=2)
         PaneKeeper(inner, [0.6])
@@ -6116,10 +6283,15 @@ class AssessTab(ttk.Frame):
         act.columnconfigure(1, weight=1)
         ab.add(ttk.Button(ab, text="Apply (Ctrl+Enter)", style="Accent.TButton", command=lambda: self.too_soon() or self.apply()), padx=(0, 4))
         for w in (self.comment, self.res_tree):
-            w.bind("<Control-Return>", lambda e: (self.apply(), "break")[-1])
-        self.final_box.bind("<Control-Return>", lambda e: (self.apply(), "break")[-1])
+            w.bind("<Control-Return>", lambda e: (self.too_soon() or self.apply(), "break")[-1])
+        self.final_box.bind("<Control-Return>", lambda e: (self.too_soon() or self.apply(), "break")[-1])
+        self.res_tree.bind("<Control-z>", lambda e: self.undo())
+        self.res_tree.bind("<Control-a>", lambda e: (self.res_tree.selection_set(self.res_tree.get_children()), "break")[-1])
         ab.add(ttk.Button(ab, text="Remove my decision", command=lambda: self.too_soon() or self.reset()), padx=(12, 4))
-        ab.add(ttk.Button(ab, text="Open rule", command=self.open_rule), padx=(0, 0))
+        ab.add(ttk.Button(ab, text="Open rule", command=self.open_rule), padx=(0, 4))
+        self.last_comment, self.last_apply = "", None
+        ab.add(more_button(ab, [("Use my last comment again", self.repeat_comment), ("Undo the last Apply", self.undo)],
+                           text="More..."), padx=(0, 0))
 
         step4 = ttk.LabelFrame(self, text=" 4. Write the checklist ")
         step4.pack(side="bottom", fill="x", padx=6, pady=(0, 6), before=paned)  # never squeezed out
@@ -6156,7 +6328,7 @@ class AssessTab(ttk.Frame):
         """Everything on a tall screen; on a short one, once there are results, only the review - with buttons that
         bring steps 1-2 and the device list back."""
         short = 50 < self.winfo_height() < 720 * text_scale(self)
-        compact = bool(short and self.app.run and self.results())
+        compact = bool(short and self.app.run)
         rows = self.device_rows() if self.app.run else []
         nogroup, failed = sum(1 for r in rows if not r[1]), sum(1 for r in rows if r[4] == "bad")
         what = ", ".join(([f"{failed} failed"] if failed else []) + ([f"{nogroup} not in a group"] if nogroup else []))
@@ -6175,7 +6347,8 @@ class AssessTab(ttk.Frame):
         if not compact or self.open_setup.get():
             for w in (self.step1, self.step2):
                 w.pack(fill="x", padx=6, pady=(6, 0), before=top)
-        show, shown = not compact or self.open_devices.get(), str(self.dev_pane) in self.run_paned.panes()
+        # (no results: no device has a group yet, so the devices are what matters)
+        show, shown = not compact or self.open_devices.get() or not self.results(), str(self.dev_pane) in self.run_paned.panes()
         if show and not shown:
             self.run_paned.insert(0, self.dev_pane, weight=0)
             self.after_idle(self.run_keeper.apply)
@@ -6205,8 +6378,8 @@ class AssessTab(ttk.Frame):
         self.vars = {}
         groups = self.app.groups_db.get("groups", [])
         if not groups:
-            ttk.Label(self.group_frame, text="No device groups yet - create them in Set up and rules > Device "
-                                             "groups.").pack(side="left")
+            ttk.Label(self.group_frame, text="No device groups yet - create them first (2 Device groups, on "
+                                             "the left).").pack(side="left")
             return
         # One dropdown of ticked groups: stays one line however many groups there are.
         self.group_btn = ttk.Menubutton(self.group_frame, width=60)
@@ -6235,8 +6408,9 @@ class AssessTab(ttk.Frame):
                 "ticked": [gid for gid, var in self.vars.items() if var.get()]}
 
     def go_back(self, place):
-        self.waiting, self.last_script = place["waiting"], place["script"]
-        self.reviewer.set(place["reviewer"])
+        self.waiting, self.last_script = place["waiting"], place.get("script", "")
+        if "reviewer" in place:
+            self.reviewer.set(place["reviewer"])
         for gid, var in self.vars.items():
             var.set(gid in place["ticked"])
         if self.vars:  # (no groups yet: no box to tick them in)
@@ -6260,12 +6434,12 @@ class AssessTab(ttk.Frame):
         groups = [g for g in self.app.groups_db.get("groups", []) if self.vars.get(g["id"], tk.BooleanVar()).get()]
         if not groups:
             return messagebox.showinfo("Collection script", "Choose at least one group in the groups dropdown." if
-                                       self.vars else "There are no device groups yet. Create them in Set up and "
-                                                      "rules > Device groups.")
+                                       self.vars else "There are no device groups yet. Create them first (2 "
+                                                      "Device groups, on the left).")
         sources = assess.commands_for_groups(groups, self.app.rules_db, self.app.index)
         if not sources:
             return messagebox.showinfo("Collection script", "These groups have no active rules yet, so there is "
-                                                            "nothing to collect. Activate rules in Set up and rules.")
+                                                            "nothing to collect. Turn on rules first (3 Rules, on the left).")
         script, sid = collect.build_script(sources, [g["id"] for g in groups])
         store.save_script_record({"script_id": sid, "created": store.now(), "created_by": store.current_user(),
                                   "groups": [g["id"] for g in groups], "commands": sorted(sources)})
@@ -6286,8 +6460,11 @@ class AssessTab(ttk.Frame):
         self.waiting = True
         self.app.steps.refresh()
         self.last_script = "\n".join(lines) + "\n\n" + "=" * 70 + "\n\n" + script
+        rows = [r for g in groups for r in assess.coverage(g, self.app.rules_db, self.app.index)]
+        on, every = sum(r["automated"] for r in rows), sum(r["total"] for r in rows)
         self.collect_label.configure(text=f"Copied to the clipboard ({len(sources)} commands). Paste it into "
-                                          "SolarWinds." + (f"  {warn} rule(s) need review after a STIG update."
+                                          "SolarWinds." + (f"  Only {on} of {every} checks have a rule turned on (3 Rules)."
+                                                           if on * 2 < every else "") + (f"  {warn} rule(s) need review after a STIG update."
                                                            if warn else ""))
 
     def show_script(self):
@@ -6389,7 +6566,7 @@ class AssessTab(ttk.Frame):
             if needle and needle not in f"{d['host']} {d['ip']} {group}".upper():
                 continue
             self.dev_tree.insert("", "end", iid=d["host"], tags=(tag or "ok",),
-                                 values=(d["host"], d["ip"], group or "(none - not assessed)", how, state,
+                                 values=(d["host"], d["ip"], group or "(not in a group)", how, state,
                                          f"{len(d['outputs'])} collected"))
         self.dev_tree.selection_set([h for h in keep if self.dev_tree.exists(h)])
         total = len(rows)
@@ -6435,6 +6612,7 @@ class AssessTab(ttk.Frame):
             self.written.pack_forget()
         self.write_btn.configure(text=f"Write checklist package for {gid}" if res else "Write checklist package")
         if not res:
+            self.next_btn.place_forget()
             self.show_counts({})
             empty_hint(self.res_tree, "No results yet. Do steps 1 and 2 above.")
             self.show_detail()
@@ -6473,7 +6651,8 @@ class AssessTab(ttk.Frame):
             per = {}
             for r in c["per_device"].values():
                 per[r["status"]] = per.get(r["status"], 0) + 1
-            devs = ", ".join(f"{n} {STATUS_LABELS[s]}" for s, n in sorted(per.items())) or "-"
+            devs = ", ".join(f"{n} {STATUS_LABELS[s]}" for s, n in sorted(
+                per.items(), key=lambda x: ("open", "not_reviewed", "not_a_finding", "not_applicable").index(x[0]))) or "-"
             decision = ("Typed, not applied" if (gid, key) in waiting else "Confirm again" if assess.review_reasons(c)
                         else "NEEDED" if assess.needs_decision(c) else "Changed" if c["reviewer_changed"]
                         else "Done" if assess.has_decision(c) else "-")
@@ -6491,8 +6670,17 @@ class AssessTab(ttk.Frame):
             assess.needs_decision(c) for c in self.app.run["results"][g]["controls"].values())]
         empty_hint(self.res_tree, "No results match this filter." if not f.startswith("Needs") else
                    f"{gid} is done. Next: choose {more[0]} in the Group box above; it still needs decisions." if more else
-                   "Nothing needs your decision. Next: step 4, write the checklist.\n(Choose Show: Everything to see all "
+                   (f"The tool checked {len(res['controls']) - not_auto} of {len(res['controls'])}. " if not_auto else "") +
+                   "Nothing needs your decision. Next: step 4, write the checklist.\n" +
+                   ("The rest has no rule: turn on more rules (3 Rules), or click 'No rule' above and set them by hand.\n"
+                    if not_auto else "") + "(Choose Show: Everything to see all "
                    "results.)")
+        if more and not self.res_tree.get_children():
+            self.next_btn.configure(text=f"Next group: {more[0]}", command=lambda: (self.group_var.set(more[0]), self.show_results(),
+                                                                                    self.res_tree.focus_set()))
+            self.next_btn.place(relx=.5, rely=.5, y=int(36 * text_scale(self)), anchor="n")
+        else:
+            self.next_btn.place_forget()
         keep = [k for k in keep if self.res_tree.exists(k)] or list(self.res_tree.get_children()[:1])
         if keep:
             self.res_tree.selection_set(keep)
@@ -6576,8 +6764,9 @@ class AssessTab(ttk.Frame):
         labels = [STATUS_LABELS[s] for s in STATUSES] + [assess.NOT_AUTOMATED]
         self.final_box["values"] = [self.KEEP] + labels if len(sel) > 1 else labels
         before, self.many = self.many, (self.group_var.get(), frozenset(self.selected_keys())) if len(sel) > 1 else None
-        if before and self.many and before[0] == self.many[0] and before[1] < self.many[1] and before in self.several:
-            self.several[self.many] = self.several.pop(before)  # more rows were added to the selection
+        if before and self.many and before[0] == self.many[0] and before in self.several and (
+                before[1] < self.many[1] or before[1] > self.many[1]):
+            self.several[self.many] = self.several.pop(before)  # rows were added to the selection, or taken out
         self.shown = (self.group_var.get(), self.selected_keys()[0]) if len(sel) == 1 else None
         self.unapplied.configure(text="")
         if not sel:
@@ -6614,6 +6803,10 @@ class AssessTab(ttk.Frame):
             lines += [f"Reviewer{by}: final {assess.label(c['final'])} - {c.get('reviewer_comment', '')}", ""]
         if assess.is_expected_open(c):
             lines += ["EXPECTED FINDING: the rule marks Open as intentional for this check.", ""]
+        empty = [h for h, r in c["per_device"].items() if r.get("no_sections") and r["status"] == "not_a_finding"]
+        if empty:
+            lines += [f"NOTHING WAS CHECKED ON: {', '.join(empty[:8])}{'...' if len(empty) > 8 else ''}. The rule found no "
+                      "section or port to look at, and it says that this counts as a pass.", ""]
         lines += [f"{c['vuln_id']}  {c['title']}", f"({c['family']}, {c['rule_ver']}, severity {c['severity']})", ""]
         if c["rule_id"]:
             failing = [(h, r) for h, r in c["per_device"].items() if r["status"] in ("open", "not_reviewed")]
@@ -6657,6 +6850,12 @@ class AssessTab(ttk.Frame):
                 f"No devices were found in {os.path.basename(path)}."
                 + "\n\nChoose the text file saved from SolarWinds 'Execute Command Script'. The current results "
                   "were left as they were.")
+        if all(d.get("error") == collect.UNKNOWN for d in run["devices"]):
+            return messagebox.showerror(
+                "Not the output of this tool's script",
+                f"None of the {len(run['devices'])} device(s) in {os.path.basename(path)} has output this tool knows. It was "
+                "probably another SolarWinds job.\n\nClick 'Copy collection script', run that script in SolarWinds, and import "
+                "its output. The current results were left as they were.")
         self.app.sync_run()  # what teammates decided meanwhile can be brought over too
         old, how = self.app.run, "new"
         if old and old.get("results"):
@@ -6673,7 +6872,7 @@ class AssessTab(ttk.Frame):
                     f"{len(run['devices']) - both} added; your comments stay)"] = "add"
             retry = both == len(run["devices"]) < len(old["devices"])  # part of the run again: most likely a retry
             pick = ask_choice(self, "Import", f"{len(run['devices'])} device(s) found in {run['source_name']}. What is this "
-                                              "file?", list(options), initial=list(options)[-1] if retry else None)
+                                              "file?", list(options), initial=list(options)[-1] if retry or not both else None)
             if not pick:
                 return
             how = options[pick]
@@ -6809,6 +7008,12 @@ class AssessTab(ttk.Frame):
             assess.evaluate_run(run, self.app.groups_db, self.app.rules_db, self.app.index, step)
         self.swap_run(run)
 
+    def copy_devices(self):
+        hosts = self.dev_tree.selection()
+        if hosts:
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(hosts))
+
     def change_group(self):
         run = self.app.run
         hosts = self.dev_tree.selection()
@@ -6818,11 +7023,11 @@ class AssessTab(ttk.Frame):
         if not hosts:
             return select_first(self, "one or more devices in the device list")
         if not ids:
-            return messagebox.showinfo("Change group", "There are no device groups yet. Create them in Set up and "
-                                                       "rules > Device groups.")
+            return messagebox.showinfo("Change group", "There are no device groups yet. Create them first (2 "
+                                                       "Device groups, on the left).")
         back = "(no group of its own - go back to the hostname patterns)"
         gid = ask_choice(self, "Change group", f"Put {len(hosts)} device(s) in which group? This is remembered "
-                                               "for future runs too.", ids + [back])
+                                               "for future runs too.", ids + [back], must_pick=True)
         if not gid:
             return
         store.set_overrides(hosts, None if gid == back else gid)
@@ -6835,6 +7040,8 @@ class AssessTab(ttk.Frame):
             return select_first(self, "one or more results in the list")
         keys, label = self.selected_keys(), self.final_var.get()
         comment = text_get(self.comment).strip()
+        if len(sel) > 1 and label == self.KEEP and not comment:
+            return self.confirm_own(keys, sel)
         if label != self.KEEP and label != assess.NOT_AUTOMATED and label not in LABEL_TO_STATUS:
             return select_first(self, "a final result")
         picks = {}
@@ -6844,7 +7051,7 @@ class AssessTab(ttk.Frame):
                 return messagebox.showerror("Not allowed", f"{c['vuln_id']} has a rule; choose a result.")
             picks[key] = (final, comment)
         if any(final != c["recommended"] for (final, _), c in zip(picks.values(), sel)) and not comment:
-            return messagebox.showerror("Reason needed", "You are changing the recommended result. "
+            return messagebox.showerror("Reason needed", "You are changing the suggested result. "
                                                          "Type a reviewer comment explaining why.")
         if comment and len(re.sub(r"\W", "", comment)) < 3:
             return messagebox.showerror("Reason needed", "Say why in a few words. An auditor will read this.")
@@ -6859,8 +7066,11 @@ class AssessTab(ttk.Frame):
         if len(sel) > 1 and (changed or other):
             was_open = sum(1 for c in changed if c["final"] == "open")
             never = sum(1 for c in changed if not c["rule_id"])
+            hidden = sum(1 for c in changed if c["final"] != "open" and label != STATUS_LABELS["open"]
+                         and any(r["status"] == "open" for r in c["per_device"].values()))
             told = ([f"Set {len(changed)} check(s) to {label}?"
                      + (f" {was_open} of them are Open now." if was_open else "")
+                     + (f" {hidden} have at least one device that is Open." if hidden else "")
                      + (f" {never} were never checked by the tool." if never else "")] if changed else []) + \
                    ([f"{len(other)} already have a different reviewer comment "
                      f"({', '.join(c['vuln_id'] for c in other[:6])}). It will be replaced."] if other else []) + \
@@ -6870,12 +7080,50 @@ class AssessTab(ttk.Frame):
                 return
         self.save_picks(picks)
 
+    def confirm_own(self, keys, sel):
+        """Several results, nothing typed and nothing picked: confirm each one with the comment it has already."""
+        gid = self.group_var.get()
+        own = {k: self.pending.get((gid, k), (None, (c.get("reviewer_comment") or "").strip()))[1] for k, c in zip(keys, sel)}
+        none = [c["vuln_id"] for k, c in zip(keys, sel) if not own[k]]
+        if none:
+            return messagebox.showerror("Reason needed", f"{len(none)} of these {len(sel)} results have no comment yet "
+                                        f"({', '.join(none[:6])}{'...' if len(none) > 6 else ''}).\n\nType one comment for all of "
+                                        "them, or select only results that have a comment.")
+        if messagebox.askyesno("Several results at once", f"Confirm {len(sel)} results as they are, each with the comment it "
+                               "has already?", icon="warning", default="no", parent=self):
+            self.save_picks({k: (c["final"], own[k]) for k, c in zip(keys, sel)})
+
+    def repeat_comment(self):
+        if not self.last_comment:
+            return messagebox.showinfo("Use my last comment", "There is none yet. It is the comment of your last Apply.")
+        if self.selected():
+            text_set(self.comment, self.last_comment)
+            self.comment.focus_set()
+
+    def undo(self):
+        """Put back what the last Apply (or Remove my decision) replaced."""
+        run, gid, old = self.last_apply or (None, None, {})
+        results = (self.app.run or {}).get("results", {}).get(gid, {}).get("controls", {}) if run == (self.app.run or {}).get("id") else {}
+        old = {k: v for k, v in old.items() if k in results and results[k]["recommended"] == v[1]}
+        if not old:
+            return messagebox.showinfo("Undo the last Apply", "There is nothing to undo.")
+        if not messagebox.askyesno("Undo the last Apply", f"Put back the earlier result and comment of {len(old)} check(s) in {gid} "
+                                   f"({', '.join(results[k]['vuln_id'] for k in list(old)[:6])}{'...' if len(old) > 6 else ''})?",
+                                   parent=self):
+            return
+        if self.group_var.get() != gid:
+            self.group_var.set(gid)
+            self.show_results()
+        for k, (_, _, token) in old.items():
+            self.tokens[gid, k] = token
+        self.save_picks({k: v[0] for k, v in old.items()}, stay=True)
+        self.last_apply = None
+
     def reset(self):
         if not self.selected():
             return select_first(self, "one or more results in the list")
         gone = sum(1 for c in self.selected() if assess.has_decision(c))
-        if gone and not messagebox.askyesno("Remove my decision", f"Remove the comment and decision from {gone} result(s)? "
-                                            "This cannot be undone.", icon="warning", default="no", parent=self):
+        if gone and not messagebox.askyesno("Remove my decision", f"Remove the comment and decision from {gone} result(s)?", icon="warning", default="no", parent=self):
             return
         self.save_picks({key: None for key in self.selected_keys()}, stay=True)
 
@@ -6898,8 +7146,16 @@ class AssessTab(ttk.Frame):
     def save_picks(self, picks, stay=False):
         gid = self.group_var.get()
         order = [k for k in self.res_tree.get_children()]
+        controls = self.results()["controls"]
+        before = {k: ({f: copy.deepcopy(controls[k].get(f)) for f in assess.no_decision(controls[k])}, controls[k]["recommended"])
+                  for k in picks if k in controls}
         if not self.app.decide(gid, picks, {k: self.tokens.get((gid, k)) for k in picks}):
             return
+        controls = self.results()["controls"]
+        self.last_apply = self.app.run["id"], gid, {k: (*v, controls[k].get("token")) for k, v in before.items() if k in controls}
+        texts = {p[1] for p in picks.values() if isinstance(p, tuple) and p[1]}
+        if len(texts) == 1:
+            self.last_comment = texts.pop()
         for key in picks:
             self.pending.pop((gid, key), None)
             self.tokens.pop((gid, key), None)
@@ -6997,7 +7253,11 @@ class AssessTab(ttk.Frame):
                 + ". Choose No to go back and finish them (Show: Needs your decision).")
         if missing:
             stop.append(f"NOT written: {', '.join(missing[:6])}. The blank {checklist.FORMAT_LABELS[fmt]} file was never "
-                        "imported: ask the person who set up this tool (Set up and rules > Checklists).")
+                        "imported (1 Checklists, on the left).")
+        if missing and not any(fmt in store.templates_for(s) for g in groups for s in assess.find_group(self.app.groups_db, g)["stigs"]):
+            return messagebox.showerror("Nothing to write", f"The tool is set to write {checklist.FORMAT_LABELS[fmt]} files, and no "
+                                        f"blank file of that kind was imported for {', '.join(missing[:6])}.\n\nImport one (1 "
+                                        "Checklists, on the left), or change Team settings > Checklist output format.")
         question = "Write an unfinished copy anyway?" if n else "Write the other checklists anyway?" if missing else \
             "Write the checklists?"
         if not messagebox.askyesno("Not finished" if stop else "Write the checklists", "\n\n".join(stop + [question])
@@ -7062,7 +7322,7 @@ class HardenTab(ttk.Frame):
         super().__init__(nb)
         self.app = app
         help_label(self, "Optional. These scripts CHANGE the configuration of your switches. Try them on one device "
-                         "first. Only fix commands marked reviewed are used (Set up and rules > Fix commands).",
+                         "first. Only fix commands marked reviewed are used (4 Fix commands, on the left).",
                    more="LOW IMPACT (banners, logging, archive, timestamps, legacy services) and IMPACTFUL (AAA, SSH, "
                         "vty access, ports, STP, SNMP, routing) are always two separate scripts. A fix that cannot be "
                         "complete, because a site value is not set or a port is not labelled, is left out and listed.")
@@ -7111,7 +7371,7 @@ class HardenTab(ttk.Frame):
         gid = self.group_var.get()
         group = assess.find_group(self.app.groups_db, gid)
         if not group:
-            return messagebox.showinfo("Hardening", "Create a device group first (Set up and rules > Device groups).")
+            return messagebox.showinfo("Hardening", "Create a device group first (2 Device groups, on the left).")
         if self.mode.get() == "run" and gid in (self.app.run or {}).get("results", {}):
             date, days = harden.evidence_age(self.app.run)
             if days >= 7 and not messagebox.askyesno(

@@ -211,11 +211,14 @@ def _parse_device(host, body, expected):
     outputs = device["outputs"]
     if not outputs:
         device["status"] = "error"
-        device["error"] = errors[0] if errors else "No command output could be identified"
+        device["error"] = errors[0] if errors else UNKNOWN
     elif len(outputs) > 2 and not any(o["text"].strip() for o in outputs.values()):
         device["status"] = "error"
         device["error"] = "Every command came back empty - the collection did not work on this device"
     return device
+
+
+UNKNOWN = "No command output could be identified"
 
 
 def _header(chunk):
