@@ -46,7 +46,8 @@ class Pictures(test_gui_walk.Walk):
             path = FOLDER / (name.replace(" ", "_") + ".png")
             subprocess.run(["powershell", "-NoProfile", "-Command", CAPTURE.format(path)], check=True)
             print(f"PICTURE {path.name}")
-            print(base64.b64encode(path.read_bytes()).decode())
+            text = base64.b64encode(path.read_bytes()).decode()
+            print("\n".join(text[k:k + 2000] for k in range(0, len(text), 2000)))  # (GitHub cuts long lines off)
         self.close_all()
 
 
