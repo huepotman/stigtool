@@ -304,6 +304,8 @@ def enable_sorting(tree):
             arrow = (" \u25bc" if reverse else " \u25b2") if cid == col else ""
             tree.heading(cid, text=text + arrow)
         resort()
+        if tree.selection():
+            tree.see(tree.selection()[0])
 
     insert = tree.insert
 
@@ -483,15 +485,19 @@ def ask_text(parent, title, prompt):
     ttk.Label(dlg, text=prompt, wraplength=int(520 * text_scale(dlg)), justify="left").pack(padx=12, pady=(12, 6), anchor="w")
     box = ttk.Entry(dlg, width=50)
     box.pack(padx=12, fill="x")
-    result = {}
+    result, typed = {}, tk.StringVar(dlg)
 
     def ok():
-        result["value"] = box.get()
-        dlg.destroy()
+        if box.get().strip():
+            result["value"] = box.get()
+            dlg.destroy()
 
     row = ttk.Frame(dlg)
     row.pack(pady=10)
-    ttk.Button(row, text="OK", command=ok, style="Accent.TButton").pack(side="left", padx=4)
+    go = ttk.Button(row, text="OK", command=ok, style="Accent.TButton", state="disabled")
+    go.pack(side="left", padx=4)
+    box.configure(textvariable=typed)
+    typed.trace_add("write", lambda *a: go.state(["!disabled" if typed.get().strip() else "disabled"]))
     cancel = ttk.Button(row, text="Cancel", command=dlg.destroy)
     cancel.pack(side="left", padx=4)
     dlg.bind("<Return>", lambda e: dlg.destroy() if dlg.focus_get() is cancel else ok())
@@ -632,7 +638,8 @@ class ScrollFrame(ttk.Frame):
                 w.bind("<Configure>", lambda e: self.schedule(), add="+")
             if not isinstance(w, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Scrollbar)):
                 w.bind("<MouseWheel>", self.wheel, add="+")
-            w.bind("<FocusIn>", self.follow, add="+")
+            if not isinstance(w, (ttk.Label, tk.Label, ttk.Frame, tk.Frame, ttk.LabelFrame, ttk.Scrollbar, tk.Canvas)):
+                w.bind("<FocusIn>", self.follow, add="+")  # (Tab would stop at a label that has a binding for it)
 
     def follow(self, event):
         """What gets the keyboard comes into view."""
@@ -1138,12 +1145,17 @@ class App(tk.Tk):
         bar.pack(side="top", fill="x", before=self.status)
         came_from = []
 
+        def remember():
+            now = self.focus_get()
+            if now not in bar.winfo_children():
+                came_from[:] = [now]
+
         def enter(_):
-            came_from[:] = [self.focus_get()]
+            remember()
             bar.winfo_children()[0].focus_set()
             return "break"
 
-        def leave(_):
+        def leave(_=None):
             if came_from and came_from[0] is not None and came_from[0].winfo_exists():
                 came_from[0].focus_set()
         self.bind("<F10>", enter)
@@ -1156,6 +1168,7 @@ class App(tk.Tk):
             button["menu"] = sub
 
             def drop(_=None):
+                remember()
                 button.focus_set()
                 button.tk.call("ttk::menubutton::Popdown", button)
                 return "break"
@@ -1170,7 +1183,8 @@ class App(tk.Tk):
                 if item is None:
                     sub.add_separator()
                 else:
-                    sub.add_command(label=item[0], command=item[1])
+                    sub.add_command(label=item[0], command=lambda do=item[1]: (
+                        leave() if self.focus_get() is button else None, do()))
             return sub
 
         cascade("File", [("Open previous assessment run...", lambda: (self.go_to(self.assess),
@@ -1359,6 +1373,8 @@ class App(tk.Tk):
         place = store.load_my_view().get("place")
         if isinstance(place, dict) and self.run and place.get("run") == self.run["id"] \
                 and all(isinstance(place.get(k), list) for k in ("rows", "ticked")) and place.get("filter") in self.assess.FILTERS:
+            if place["filter"].startswith("Typed"):  # (that text was given up when the tool was closed)
+                place["filter"] = self.assess.FILTERS[0]
             self.assess.go_back({"waiting": False, "group": "", **place})
 
     def change_look(self):
@@ -3824,11 +3840,13 @@ class RuleEditor(tk.Toplevel):
         self.save()
 
     def run_all_tests(self, quiet=False):
+        keep = self.test_tree.selection()
         self.test_tree.delete(*self.test_tree.get_children())
         for i, (t, actual, ok) in enumerate(engine.run_tests(self.collect())):
             self.test_tree.insert("", "end", iid=str(i), tags=("pass" if ok else "fail",),
                                   values=(t["name"], STATUS_LABELS.get(t["expected"], t["expected"]),
                                           STATUS_LABELS.get(actual, actual), "PASS" if ok else "FAIL"))
+        self.test_tree.selection_set([i for i in keep if self.test_tree.exists(i)])
         self.show_readiness()
 
     def save_test(self):
@@ -3875,13 +3893,17 @@ class RuleEditor(tk.Toplevel):
 
     def load_selected_test(self):
         t = self.selected_test()
-        if t:
-            self.load_test(t)
+        if not t:
+            return select_first(self, "a saved test")
+        self.load_test(t)
 
     def delete_test(self):
         t = self.selected_test()
-        if t and messagebox.askyesno("Delete test", f"Delete test '{t['name']}'?", default="no", parent=self):
+        if not t:
+            return select_first(self, "a saved test")
+        if messagebox.askyesno("Delete test", f"Delete test '{t['name']}'?", default="no", parent=self):
             self.r["tests"].remove(t)
+            self.test_tree.selection_set([])
             self.run_all_tests()
 
     # -- sharing with other controls
@@ -4766,6 +4788,9 @@ class ConditionDialog(tk.Toplevel):
         self.opened_with = json.dumps(self.current(), sort_keys=True)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.bind("<Escape>", lambda e: self.cancel())
+        for entry in (self.w_text, self.w_value, self.w_section):
+            entry.bind("<Return>", lambda e: self.ok())
+        (self.block if c["check"] == "exact" else self.w_text).focus_set()
         scroll.natural_size()
         scroll.bind_wheel()
         show_modal(self, parent)
@@ -5059,8 +5084,11 @@ class GroupsTab(ttk.Frame):
     def new_group(self):
         if not self.app.index:
             return messagebox.showinfo("Groups", "Import checklists on the Checklists page first.")
-        GroupDialog(self.app, None)
+        dlg = GroupDialog(self.app, None)
         self.after_change()
+        if dlg.saved_id and self.tree.exists(dlg.saved_id):
+            self.tree.selection_set(dlg.saved_id)
+            self.tree.see(dlg.saved_id)
 
     def edit_group(self):
         g = self.selected()
@@ -5187,11 +5215,18 @@ class AddDevicesDialog(tk.Toplevel):
         pin_bottom(b, padx=10, pady=(0, 10))
         self.ok = ttk.Button(b, text=action, command=self.done, style="Accent.TButton")
         self.ok.pack(side="left")
-        ttk.Button(b, text="Cancel", command=self.destroy).pack(side="left", padx=6)
+        ttk.Button(b, text="Cancel", command=self.cancel).pack(side="left", padx=6)
         self.count = ttk.Label(b, text="", foreground=HEADING)
         self.count.pack(side="left", padx=10)
         self.refresh()
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
+        self.paste.focus_set()
         show_modal(self, parent, 1100, 620)
+
+    def cancel(self):
+        if not text_get(self.paste).strip() or messagebox.askyesno(
+                "Close", "Close without adding the hostnames you typed?", icon="warning", default="no", parent=self):
+            self.destroy()
 
     def refresh(self):
         needle = self.search.get().strip().upper()
@@ -5242,6 +5277,7 @@ class GroupDialog(tk.Toplevel):
         self.title("New device group" if self.is_new else f"Edit group {group['id']}")
         self.transient(app)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
+        self.saved_id = ""
         self.added = set()      # hostnames to move into this group by hand on save
         self.removed = set()    # hostnames moved in by hand earlier, to release on save
 
@@ -5307,8 +5343,8 @@ class GroupDialog(tk.Toplevel):
         ttk.Button(pb, text="Add devices...", command=self.add_by_hand).pack(side="left")
         ttk.Button(pb, text="Remove selected hand-added devices", command=self.remove_by_hand).pack(side="left",
                                                                                                    padx=6)
-        ttk.Label(pb, text="Patterns are best when hostnames follow a naming rule; add the rest here.",
-                  foreground=MUTED).pack(side="left", padx=6)
+        fit_text(ttk.Label(dev, text="Patterns are best when hostnames follow a naming rule; add the rest here.",
+                           foreground=MUTED)).grid(row=3, column=1, sticky="we")
 
         self.summary = ttk.Label(f, text="", font=UI_FONT, foreground=HEADING)
         self.summary.pack(anchor="w", pady=(10, 0))
@@ -5468,6 +5504,7 @@ class GroupDialog(tk.Toplevel):
             store.save_group(g)
         store.set_overrides(self.removed, None)
         store.set_overrides(self.added, g["id"])
+        self.saved_id = g["id"]
         self.destroy()
 
 
@@ -5586,6 +5623,7 @@ class SiteValuesDialog(tk.Toplevel):
             self.stored = typed
             store.set_site_value(self.current, self.stored)
             self.refresh()
+            self.head.configure(text=f"<{self.current}>   Saved at {time.strftime('%H:%M:%S')}")
 
     def remove(self):
         if self.current and messagebox.askyesno("Site value", f"Remove the team's value for <{self.current}>?",
@@ -5660,11 +5698,19 @@ class PortRolesDialog(tk.Toplevel):
         ttk.Label(add, text="  lower case, e.g. camera or voice", foreground=MUTED).pack(side="left")
         b = ttk.Frame(self)
         ttk.Button(b, text="Save", command=self.save, style="Accent.TButton").pack(side="left", padx=4)
-        ttk.Button(b, text="Cancel", command=self.destroy).pack(side="left", padx=4)
+        ttk.Button(b, text="Cancel", command=self.cancel).pack(side="left", padx=4)
         pin_bottom(b, padx=8, pady=(4, 12))
         self.scroll.natural_size()
         self.scroll.bind_wheel()
+        self.opened_with = {k: v.get() for k, v in self.vars.items()}
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
+        entry.focus_set()
         show_modal(self, app)
+
+    def cancel(self):
+        if {k: v.get() for k, v in self.vars.items()} == self.opened_with or messagebox.askyesno(
+                "Close", "Close without saving your changes to the port roles?", icon="warning", default="no", parent=self):
+            self.destroy()
 
     def add_row(self, role, words, label=None):
         row = ttk.Frame(self.rows_frame)
@@ -6017,6 +6063,10 @@ class FixTab(ttk.Frame):
     def dirty(self):
         return self.loaded is not None and self.boxes() != self.loaded[1]
 
+    def rules_under(self, row):
+        kids = self.tree.get_children(row)
+        return [i for k in kids for i in self.rules_under(k)] if kids else [row]
+
     def show_rule(self):
         r = self.current()
         if r and self.loaded and r["id"] == self.loaded[0] and self.dirty():
@@ -6107,13 +6157,19 @@ class FixTab(ttk.Frame):
                                         + "\n- ".join(problems))
         self.store_fix(r["id"], reviewed)
         self.loaded = None
+        order = [i for top in self.tree.get_children() for i in self.rules_under(top)]
+        at = order.index(r["id"]) if r["id"] in order else 0
         self.app.load_data()
         self.refresh()
-        if self.tree.exists(r["id"]):
-            self.tree.selection_set(r["id"])
-            self.tree.see(r["id"])
-        else:
-            self.show_rule()
+        # it left the list (it is reviewed now): on to the next one
+        go = next((i for i in [r["id"], *order[at + 1:], *order[:at][::-1]] if self.tree.exists(i)), None)
+        if go:
+            self.tree.selection_set(go)
+            self.tree.focus(go)
+            self.tree.see(go)
+        self.show_rule()
+        saved = f"Saved {r['id']} at {time.strftime('%H:%M')}."
+        self.review_label.configure(text=f"{saved} {self.review_label.cget('text') if go else ''}".strip())
 
 
 # ---------------------------------------------------------------- run an assessment
@@ -6405,10 +6461,12 @@ class AssessTab(ttk.Frame):
         """Where the user is on this page, for go_back() after a change of colours."""
         return {"waiting": self.waiting, "script": self.last_script, "group": self.group_var.get(),
                 "filter": self.filter_var.get(), "reviewer": self.reviewer.get(), "rows": self.res_tree.selection(),
+                "last": (self.last_comment, self.last_apply),
                 "ticked": [gid for gid, var in self.vars.items() if var.get()]}
 
     def go_back(self, place):
         self.waiting, self.last_script = place["waiting"], place.get("script", "")
+        self.last_comment, self.last_apply = place.get("last", ("", None))
         if "reviewer" in place:
             self.reviewer.set(place["reviewer"])
         for gid, var in self.vars.items():
@@ -6675,7 +6733,7 @@ class AssessTab(ttk.Frame):
                    ("The rest has no rule: turn on more rules (3 Rules), or click 'No rule' above and set them by hand.\n"
                     if not_auto else "") + "(Choose Show: Everything to see all "
                    "results.)")
-        if more and not self.res_tree.get_children():
+        if more and f.startswith("Needs") and not self.res_tree.get_children():
             self.next_btn.configure(text=f"Next group: {more[0]}", command=lambda: (self.group_var.set(more[0]), self.show_results(),
                                                                                     self.res_tree.focus_set()))
             self.next_btn.place(relx=.5, rely=.5, y=int(36 * text_scale(self)), anchor="n")
@@ -7096,9 +7154,14 @@ class AssessTab(ttk.Frame):
     def repeat_comment(self):
         if not self.last_comment:
             return messagebox.showinfo("Use my last comment", "There is none yet. It is the comment of your last Apply.")
-        if self.selected():
-            text_set(self.comment, self.last_comment)
-            self.comment.focus_set()
+        if not self.selected():
+            return select_first(self, "a result in the list")
+        typed = text_get(self.comment).strip()
+        if typed and typed != self.last_comment and not messagebox.askyesno(
+                "Use my last comment", "Replace what stands in the comment box now?", default="no", parent=self):
+            return
+        text_set(self.comment, self.last_comment)
+        self.comment.focus_set()
 
     def undo(self):
         """Put back what the last Apply (or Remove my decision) replaced."""
@@ -7181,6 +7244,8 @@ class AssessTab(ttk.Frame):
             self.res_tree.focus(nxt)
             self.after_idle(lambda: self.res_tree.exists(nxt) and self.res_tree.see(nxt))  # after any sorting
             self.comment.focus_set()
+        else:
+            (self.next_btn if self.next_btn.winfo_manager() else self.write_btn).focus_set()
 
     def write(self, all_groups):
         run = self.app.run
