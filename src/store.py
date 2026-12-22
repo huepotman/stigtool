@@ -166,7 +166,7 @@ def load_json(path, default):
     path = Path(path)
     if not path.exists():
         return copy.deepcopy(default)
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:  # -sig: some editors put a byte-order mark in front
         return json.load(f)
 
 
@@ -218,18 +218,25 @@ def read_strict(path, default):
             return load_json(path, default)
         except (OSError, ValueError) as e:
             why = e
-    raise StoreError(f"{path} cannot be read, so nothing was changed.\n\n{why}")
+    raise StoreError(f"{path} cannot be read, so nothing was changed.\n\n{why}") from why
 
 
-def read_folder_cached(folder):
-    """Every *.json record in a folder, sorted by file name, re-reading only files that changed."""
+def read_folder_cached(folder, needs=()):
+    """Every *.json record in a folder, sorted by file name, re-reading only files that changed. needs: fields a
+    record must have; one without them (edited by hand) is left out and named by unreadable()."""
     try:
         entries = sorted((e for e in os.scandir(folder) if e.name.endswith(".json") and e.is_file()),
                          key=lambda e: e.name)
     except FileNotFoundError:
         return []
-    records = (_cached(e.path, e.stat()) for e in entries)  # on Windows the listing carries the file times
-    return [r for r in records if isinstance(r, dict)]
+    out = []
+    for e in entries:
+        record = _cached(e.path, e.stat())  # on Windows the listing carries the file times
+        if isinstance(record, dict) and all(isinstance(record.get(k), kind) for k, kind in needs):
+            out.append(record)
+        elif record is not None:
+            _unreadable[e.path] = "it does not have the expected contents (edited by hand?)"
+    return out
 
 
 def save_json(path, data, indent=2):
@@ -289,17 +296,30 @@ def write_lock(name):
         if now_seen != seen or now_seen is None:
             seen, since = now_seen, time.monotonic()
         elif time.monotonic() - since > LOCK_WAIT:
+            # Its owner crashed or lost the network. Others may be waiting too: only one of them can move the file
+            # away, and one that moved a lock taken a moment ago puts it back.
+            aside = path.with_name(f"{path.name}.{token}")
             with contextlib.suppress(OSError):
-                path.unlink()  # its owner crashed or lost the network
+                path.rename(aside)
+                if aside.read_text(encoding="ascii", errors="replace") == seen:
+                    aside.unlink()
+                else:
+                    aside.rename(path)
         time.sleep(0.05)
     _held.add(str(path))
     try:
         yield
     finally:
         _held.discard(str(path))
-        with contextlib.suppress(OSError):
-            if path.read_text(encoding="ascii", errors="replace") == token:
-                path.unlink()
+        for _ in range(20):  # Windows refuses while another PC is just reading it
+            try:
+                if path.read_text(encoding="ascii", errors="replace") == token:
+                    path.unlink()
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                time.sleep(0.05)
 
 
 def read_text(path):
@@ -347,7 +367,9 @@ def load_settings():
 
 
 def _with_defaults(stored):
-    s = {**copy.deepcopy(DEFAULT_SETTINGS), **(stored or {})}
+    s = {**copy.deepcopy(DEFAULT_SETTINGS),
+         **{k: v for k, v in (stored if isinstance(stored, dict) else {}).items()
+            if k not in DEFAULT_SETTINGS or isinstance(v, type(DEFAULT_SETTINGS[k]))}}
     s["text_placement"] = {**DEFAULT_PLACEMENT, **(s.get("text_placement") or {})}
     s["port_roles"] = {**DEFAULT_PORT_ROLES, **(s.get("port_roles") or {})}
     return s
@@ -436,8 +458,10 @@ def _save_record(path, record, check):
     with write_lock(path.stem):
         try:
             disk = read_strict(path, None)
-        except StoreError:  # damaged: keep it for a look, and save the good copy in its place
-            disk = None
+        except StoreError as e:
+            if not isinstance(e.__cause__, ValueError):
+                raise  # not damaged, only out of reach now: a teammate's newer version may be in it
+            disk = None  # damaged: keep it for a look, and save the good copy in its place
             path.replace(path.with_name(f"{path.name}.damaged-{stamp()}"))
         if check and disk and disk.get("_rev", 0) != record.get("_rev", 0):
             raise ConflictError(disk)
@@ -465,7 +489,8 @@ def group_path(group_id):
 
 
 def load_rules():
-    return {"rules": read_folder_cached(paths.rules), "manual_controls": load_settings()["manual_controls"]}
+    needs = (("id", str), ("stig_id", str), ("vuln_id", str))
+    return {"rules": read_folder_cached(paths.rules, needs), "manual_controls": load_settings()["manual_controls"]}
 
 
 def new_rule_id():
@@ -571,6 +596,10 @@ def export_rules(path, rules=None, report=None):
     left_out = sum(mask_samples(r) for r in data["rules"])
     if report is not None:
         report["samples_left_out"] = left_out
+        report["secret_conditions"] = [
+            r["id"] for r in data["rules"] if any(
+                c.get("check") == "exact" and redact.redact(c.get("text") or "") != (c.get("text") or "")
+                for key in ("pass_logic", "na_logic") for c in (r.get(key) or {}).get("conditions", []))]
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     # One rule per line: still valid JSON, diff-friendly, and safe to copy / paste or split into parts.
     head = {k: v for k, v in data.items() if k != "rules"}
@@ -630,7 +659,7 @@ def import_rules(path, as_drafts=False):
 
 
 def load_groups():
-    groups = read_folder_cached(paths.groups)
+    groups = read_folder_cached(paths.groups, (("id", str),))
     s = load_settings()
     return {"groups": groups, "device_overrides": s["device_overrides"],
             "known_devices": s["known_devices"]}
@@ -934,9 +963,37 @@ def decisions_path(run_id):
     return paths.decisions / f"{run_id}.json"
 
 
+def _open_results(c):
+    """The devices behind an Open / Not Reviewed result, as 'SW1:open'."""
+    return sorted(f"{h}:{r['status']}" for h, r in (c.get("per_device") or {}).items()
+                  if r["status"] in ("open", "not_reviewed"))
+
+
+def decision_basis(c):
+    """What a reviewer's decision on this check is based on."""
+    return {"recommended": c["recommended"], "check_hash": c.get("check_hash"), "devices": _open_results(c)}
+
+
+def basis_changed(c, decided):
+    """The recommendation is another one than when it was decided, or a device fails that did not then."""
+    decided = decided or {}
+    return (decided.get("recommended", c["recommended"]) != c["recommended"]
+            or ("devices" in decided and not set(_open_results(c)) <= set(decided["devices"])))
+
+
+def _checked_decisions(stored, path):
+    """The decisions file's contents, or StoreError when they do not have the right shape."""
+    items = (stored or {"decisions": {}}).get("decisions") if isinstance(stored or {}, dict) else None
+    if not isinstance(items, dict) or not all(
+            isinstance(g, dict) and all(isinstance(d, dict) for d in g.values()) for g in items.values()):
+        raise StoreError(f"{path} is damaged, so nothing was changed.")
+    return stored
+
+
 def _apply_decisions(run, stored):
     """Put saved decisions into the run's results. Returns the (group, check) pairs that were new to it."""
     changed = []
+    run.pop("decisions_unreadable", None)
     for gid, items in ((stored or {}).get("decisions") or {}).items():
         controls = run.get("results", {}).get(gid, {}).get("controls", {})
         for key, d in items.items():
@@ -947,7 +1004,9 @@ def _apply_decisions(run, stored):
                 for f in DECISION_FIELDS:
                     c.pop(f, None)
                 c.update(d)
-                if (d.get("decided") or {}).get("recommended", c["recommended"]) != c["recommended"]:
+                if not (d.get("decided") or d.get("reviewer_changed") or d.get("reviewer_comment")):
+                    c["final"] = c["recommended"]  # taken back: the result is the one of THIS evaluation
+                elif basis_changed(c, d.get("decided")):
                     c["recheck"] = True  # decided on an older evaluation
                 changed.append((gid, key))
     return changed
@@ -955,7 +1014,8 @@ def _apply_decisions(run, stored):
 
 def merge_decisions(run):
     """Take over what teammates decided in this run since it was loaded."""
-    return _apply_decisions(run, read_json_cached(decisions_path(run["id"])))
+    path = decisions_path(run["id"])
+    return _apply_decisions(run, _checked_decisions(read_json_cached(path), path))
 
 
 def save_decisions(run_id, group_id, changes, known, force=False):
@@ -964,7 +1024,7 @@ def save_decisions(run_id, group_id, changes, known, force=False):
     Returns (conflicts {check: their decision}, saved {check: decision with its token})."""
     path = decisions_path(run_id)
     with write_lock(f"decisions_{run_id}"):
-        stored = read_strict(path, None) or {"run": run_id, "decisions": {}}
+        stored = _checked_decisions(read_strict(path, None), path) or {"run": run_id, "decisions": {}}
         items = stored["decisions"].setdefault(group_id, {})
         conflicts = {k: items[k] for k in changes if k in items and items[k].get("token") != known.get(k)}
         if conflicts and not force:
@@ -985,7 +1045,8 @@ def run_summary(run):
 def save_run(run):
     """Write the whole run (after an import or a re-run). Teammates' decisions saved meanwhile are kept."""
     with write_lock(f"decisions_{run['id']}"):
-        _apply_decisions(run, read_strict(decisions_path(run["id"]), None))
+        path = decisions_path(run["id"])
+        _apply_decisions(run, _checked_decisions(read_strict(path, None), path))
         run["saved_by"], run["saved_at"] = current_user(), now()
         save_json(run_path(run["id"]), run, indent=None)
         save_json(paths.run_index / f"{run['id']}.json", run_summary(run))
@@ -1002,10 +1063,11 @@ def load_run(path):
     if run is not None and not (isinstance(run, dict) and run.get("id") and "devices" in run):
         raise StoreError(f"{path} is not an assessment run.")
     if run:
+        path = decisions_path(run["id"])
         try:
-            _apply_decisions(run, read_strict(decisions_path(run["id"]), None))
+            _apply_decisions(run, _checked_decisions(read_strict(path, None), path))
         except StoreError as e:
-            _unreadable[str(decisions_path(run["id"]))] = str(e)
+            _unreadable[str(path)] = run["decisions_unreadable"] = str(e)
     return run
 
 
@@ -1025,12 +1087,7 @@ def list_run_summaries(limit=200):
 
 
 def new_run_id():
-    run_id, n = stamp(), 1
-    base = run_id
-    while run_path(run_id).exists():  # two people importing in the same second
-        n += 1
-        run_id = f"{base}-{n}"
-    return run_id
+    return f"{stamp()}-{secrets.token_hex(2)}"  # two people may import in the same second
 
 
 def archive_evidence(src):
@@ -1050,7 +1107,10 @@ def save_script_record(record):
 def load_script_record(script_id):
     if not script_id:
         return None
-    return load_json(paths.scripts / f"{script_id}.json", None)
+    try:
+        return load_json(paths.scripts / f"{script_id}.json", None)
+    except (OSError, ValueError):
+        return None  # only used to recognise commands; the import does without
 
 
 # ---------------------------------------------------------------- one-time upgrade of older data

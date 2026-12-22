@@ -66,14 +66,14 @@ def review_reasons(c):
         out.append("DISA changed the check text after this rule was last reviewed, so the rule may be checking the "
                    "wrong thing.")
     if c.get("recheck"):
-        out.append("The recommended result changed after the reviewer decided this.")
+        out.append("The recommended result, or which devices fail, changed after the reviewer decided this.")
     return out
 
 
 def decision(c, final, comment):
     """The fields that record a reviewer's decision on this check (see store.DECISION_FIELDS)."""
     return {"final": final, "reviewer_comment": comment, "reviewer_changed": final != c["recommended"],
-            "decided": {"recommended": c["recommended"], "check_hash": c.get("check_hash")}, "recheck": False}
+            "decided": store.decision_basis(c), "recheck": False}
 
 
 def no_decision(c):
@@ -300,7 +300,7 @@ def parse_hostnames(text):
 def assign_group(host, groups_db):
     """(group_id or "", how) - explicit override first, then hostname pattern."""
     override = groups_db.get("device_overrides", {}).get(host.upper())
-    if override:
+    if override and find_group(groups_db, override):  # not one to a group that was deleted
         return override, "override"
     for g in groups_db.get("groups", []):
         for pat in g.get("patterns", []):
@@ -458,8 +458,9 @@ def evaluate_run(run, groups_db, rules_db, index, progress=None):
             for f in ("decided", "decided_by", "decided_at", "token"):
                 if prev.get(f):
                     rec[f] = prev[f]
-            basis = (prev.get("decided") or prev).get("recommended", rec["recommended"])
-            rec["recheck"] = has_decision(prev) and (bool(prev.get("recheck")) or basis != rec["recommended"])
+            rec["recheck"] = has_decision(prev) and (
+                bool(prev.get("recheck")) or store.basis_changed(rec, prev.get("decided") or
+                                                                 {"recommended": prev.get("recommended")}))
             if prev.get("reviewer_changed"):
                 rec.update(final=prev["final"], reviewer_changed=prev["final"] != rec["recommended"])
             else:
@@ -625,7 +626,7 @@ def checklist_text(c, placement, stamp_line):
     A field with nothing to say is left as the template has it. (Runs made before rules lost their 'Extra
     comment' still carry it as rule_comment, so writing such a run again gives the same checklist.)
     """
-    reason = reason_text(c, stamp_line)
+    reason = reason_text(c, stamp_line) if c["final"] else ""  # no result: only the reviewer's comment is written
     where = (placement or store.DEFAULT_PLACEMENT).get(c["final"], "comments")
     comments = [p for p in (reason if where == "comments" else "",
                             f"Reviewer: {c['reviewer_comment']}" if c.get("reviewer_comment") else "",
@@ -649,9 +650,14 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
     if not group:
         raise ValueError(f"The device group {group_id} no longer exists, so its STIGs are not known. Re-run the "
                          "assessment, or create the group again.")
+    if run.get("decisions_unreadable"):
+        raise ValueError("The reviewers' decisions on this run cannot be read, so the checklists would be written "
+                         "without them.\n\n" + run["decisions_unreadable"])
+    assessed = {c["stig_id"] for c in results["controls"].values()}
+    new_stigs = [s for s in group.get("stigs", []) if s not in assessed]
     unresolved = unresolved_controls(results)
     recheck = [c for c in results["controls"].values() if review_reasons(c)]
-    folder_name = f"{group_id}_{store.stamp()}" + ("_REVIEW_REQUIRED" if unresolved or recheck else "")
+    folder_name = f"{group_id}_{store.stamp()}" + ("_REVIEW_REQUIRED" if unresolved or recheck or new_stigs else "")
     folder, n = store.paths.output / folder_name, 1
     while folder.exists():  # two packages in the same second (e.g. two reviewers)
         n += 1
@@ -659,6 +665,11 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
     folder.mkdir(parents=True)
     messages, all_ok, written, validation, notes = [], True, [], [], []
     fmt_label = checklist.FORMAT_LABELS[fmt]
+
+    for stig_id in new_stigs:
+        short = (run.get("stig_names") or {}).get(stig_id, stig_id)
+        notes.append(f"{short} was NOT ASSESSED: the group got this STIG after the run was evaluated. Its checklist is "
+                     "blank. Click 'Re-run now' and write the package again.")
 
     # Group controls by the template file they live in (normally one file per STIG).
     targets = {}
@@ -677,7 +688,7 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
         in_template = {(s["stig_id"], c["vuln_id"]) for s in cat["stigs"] for c in s["controls"]}
         updates, skipped = {}, []
         for c in results["controls"].values():
-            if c["stig_id"] not in stig_ids or c["final"] is None:
+            if c["stig_id"] not in stig_ids or (c["final"] is None and not c.get("reviewer_comment")):
                 continue
             if (c["stig_id"], c["vuln_id"]) not in in_template:
                 skipped.append(c["vuln_id"])
@@ -699,7 +710,7 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
         try:
             checklist.write_patched(src, dst, updates, title=dst.stem)
             ok, lines = checklist.validate(src, dst)
-        except checklist.ChecklistError as e:
+        except (checklist.ChecklistError, OSError, UnicodeError) as e:
             ok, lines = False, [f"Output: {dst.name}", f"RESULT: FAILED - {e}"]
         validation += lines + [""]
         if not ok:
@@ -729,7 +740,7 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
     messages += notes
     if unresolved:
         messages.append(f"{len(unresolved)} check(s) still Not Reviewed.")
-    if unresolved or recheck:
+    if unresolved or recheck or new_stigs:
         messages.append("Package marked REVIEW_REQUIRED.")
     return folder, all_ok, messages
 

@@ -103,6 +103,8 @@ class GuiCase(unittest.TestCase):
         with mock.patch.object(gui, "apply_theme", scaled):
             app = gui.App()
         app.report_callback_exception = lambda *e: self.errors.append("".join(traceback.format_exception(*e)))
+        app.state("normal")  # maximised it would take the size of the real screen (1024x768 on the build PCs)
+        app.maxsize(4000, 4000)
         app.geometry(f"{self.size[0] - 16}x{self.size[1] - 40 - int(45 * self.scaling)}+0+0")  # title, menu
         app.update()
         self.addCleanup(self.stop, app)
@@ -187,6 +189,7 @@ class WindowSizes(GuiCase):
         rule = app.rule_by_id(self.ids[0])
         editor = gui.RuleEditor(app, NDM, app.index[NDM]["controls"][rule["vuln_id"]], rule, lambda *a: None)
         editor.state("normal")
+        editor.maxsize(4000, 4000)
         editor.geometry(f"{self.size[0] - 16}x{self.size[1] - 40 - int(45 * self.scaling)}+0+0")  # title, menu
         self.buttons_in_view(editor)
         handoff = gui.AiHandoffDialog(editor)
@@ -326,6 +329,82 @@ class Reviewing(GuiCase):
         self.assertIn("<LOGIN_BANNER>", tab.info.cget("text"))
         self.assertTrue(tab.values_btn.winfo_manager())
         self.assertTrue(any("NOT_INCLUDED" in p for p in tab.paths))
+
+    def test_typed_text_never_brings_an_old_result_back(self):
+        """A rule was corrected and the run evaluated again while a comment stood in the box."""
+        self.select(self.open_key)
+        self.comment("typed, not applied")
+        self.tab.remember_unapplied()
+        store.modify_rule(self.ids[1], lambda r: r["pass_logic"]["conditions"][0].update(text="hostname"))
+        self.app.load_data()
+        self.tab.filter_var.set("Everything")
+        self.tab.reevaluate()
+        self.select(self.pass_key)
+        self.select(self.open_key)
+        self.assertEqual(self.controls()[self.open_key]["recommended"], "not_a_finding")
+        self.assertEqual(self.tab.final_var.get(), "Not a Finding")
+        self.assertEqual(gui.text_get(self.tab.comment).strip(), "typed, not applied")
+
+    def test_text_for_several_rows_stays_with_them(self):
+        self.tab.filter_var.set("Everything")
+        self.tab.show_results()
+        self.select(self.open_key, self.open_key2)
+        self.comment("for these two")
+        self.select(self.pass_key)
+        self.select(self.pass_key, self.open_key)
+        self.assertEqual(gui.text_get(self.tab.comment).strip(), "")
+        self.assertEqual(self.tab.unapplied_count(), 1)
+        self.select(self.open_key, self.open_key2)
+        self.assertEqual(gui.text_get(self.tab.comment).strip(), "for these two")
+        self.tab.apply()
+        self.assertEqual(self.tab.unapplied_count(), 0)
+
+    def test_a_dropdown_does_not_follow_the_mouse_wheel(self):
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.assertEqual(self.app.bind_class("TCombobox", event), "")
+
+    def test_a_pasted_sample_stays_when_its_command_is_renamed(self):
+        rule = self.app.rule_by_id(self.ids[0])
+        ed = gui.RuleEditor(self.app, NDM, self.app.index[NDM]["controls"][rule["vuln_id"]], rule, lambda *a: None)
+        gui.text_set(ed.sample_text, "hostname X")
+        ed.store_sample()
+        with mock.patch.object(ed, "commands", lambda: ["show running-config all"]):
+            ed.commands_changed()
+            self.assertEqual(ed.sample, {"show running-config all": "hostname X"})
+        ed.release()
+        ed.destroy()
+
+    def test_the_editor_can_save_after_its_opener_closed(self):
+        rule = self.app.rule_by_id(self.ids[0])
+        opener = gui.tk.Toplevel(self.app)
+        label = gui.ttk.Label(opener)
+        ed = gui.RuleEditor(self.app, NDM, self.app.index[NDM]["controls"][rule["vuln_id"]], rule,
+                            lambda *a: label.configure(text="saved"))
+        opener.destroy()
+        ed.close()
+        ed.tell_opener()
+
+    def test_a_teammates_fix_is_not_overwritten(self):
+        tab, rid = self.app.fixes, self.ids[0]
+        gui.harden.save_fix(rid, {"low": "ntp server 192.0.2.1", "high": ""}, False)
+        self.app.reload()
+        tab.show_var.set(tab.SHOW[2])
+        tab.used_only.set(False)
+        tab.refresh()
+        tab.tree.selection_set(rid)
+        self.app.update()
+        self.assertEqual(tab.boxes()["low"], "ntp server 192.0.2.1")
+        gui.text_set(tab.fix_low, "ntp server 192.0.2.3")
+        gui.harden.save_fix(rid, {"low": "ntp server 192.0.2.2", "high": ""}, False)
+        tab.save(reviewed=True)
+        self.app.update()
+        self.assertIn("Changed by someone else", [t for _, t, _ in self.said])
+        self.assertEqual(self.app.rule_by_id(rid)["fix"]["low"], "ntp server 192.0.2.2")
+        self.assertEqual(tab.boxes()["low"], "ntp server 192.0.2.2")
+        self.assertIn("192.0.2.3", self.app.clipboard_get())
+        gui.text_set(tab.fix_low, "{each failing port}\n shutdown")
+        tab.save(reviewed=True)
+        self.assertEqual(self.said[-1][0], "showerror")
 
 
 class Starting(GuiCase):

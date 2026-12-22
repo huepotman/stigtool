@@ -25,15 +25,18 @@ from rules import output_status, split_lines
 SEPARATOR_RE = re.compile(r"^\s*_{10,}\s*$")
 HEADER_RE = re.compile(r"^(?P<host>[^\s()]+)\s*\((?P<ip>[^()]*)\)\s*:\s*$")
 # A node name with spaces ("Building 5 Core (192.0.2.1):") only counts when a real address follows it.
-SPACED_HEADER_RE = re.compile(r"^(?P<host>[^\s()][^()]*?)\s*\((?P<ip>\d+(?:\.\d+){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:.]*)\)"
+SPACED_HEADER_RE = re.compile(r"^(?P<host>[^\s()].*?)\s*\((?P<ip>\d+(?:\.\d+){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:.]*)\)"
                               r"\s*:\s*$")
+ANY_HEADER_RE = re.compile(r"\(\d+(\.\d+){3}\)\s*:$")  # a device's line, even when its name is not understood
 PROMPT_RE = re.compile(r"^[\w.\-]+(\([\w\-]+\))?[#>]\s?")
+SCROLLED_RE = re.compile(r"^[\w.\-]+(\([\w\-]+\))?[#>]\s*\$")
 END_MARKER = "! STIGTOOL END OF SCRIPT"
 HAS_END = "! end_marker: yes"
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]")
 # "--More--" and whatever the device sent to wipe it off the line again. The next line's own indentation stays.
 MORE_RE = re.compile(r" ?<?--+ ?More ?--+>?(?: ?\x08+ *\x08*| ?\r(?: *\r)?| {9}| (?= {0,3}\S))?", re.I)
+MORE_LINE_RE = re.compile(r"^[ \t]*<?--+ ?More ?--+>?[ \t\x08\r]*\n", re.I | re.M)
 CONTROL_RE = re.compile(r"[\x00-\x07\x08\x0b\x0c\x0e-\x1f\x7f]")
 LOST_RE = re.compile(r"^\s*(ERROR ?:|% ?Connection (timed out|refused|reset|closed)|Connection (to \S+ )?"
                      r"(refused|timed out|time-?out|closed|reset|lost)|(Request|Session|Command) timed out"
@@ -76,6 +79,7 @@ def build_script(command_sources, groups):
 def clean_output(text):
     """Undo what terminals and transfers add: odd line endings, paging prompts, colour codes, backspaces."""
     text = ANSI_RE.sub("", re.sub(r"\r+\n", "\n", text or ""))
+    text = MORE_LINE_RE.sub("", text)  # with its line end: what is left would look like a blank line in a section
     text = MORE_RE.sub("", text)
     return CONTROL_RE.sub("", text.replace("\r", "\n"))
 
@@ -155,10 +159,22 @@ def _parse_device(host, body, expected):
         if current is not None:
             blocks.append((current, list(buf)))
 
-    known = set(expected or [])
+    # The node's name in SolarWinds can differ from the device's hostname: learn the prompt from the echoed markers.
+    prompts = {l[:l.index("!")].strip().lower() for l, m in zip(body, markers) if m and not l.strip().startswith("!")}
+    known, lost = set(expected or []), False
     for line, marker in zip(body, markers):
         if marker.startswith("! script_id:"):
             device["script_id"] = marker.split(":", 1)[1].strip()
+            continue
+        if has_markers and SCROLLED_RE.match(line) and not (
+                current is not None and not any(l.strip() for l in buf) and _is_echo(line, current)):
+            # A long line the device scrolled sideways ('SW1#$...'): one of the script's own, so what follows is not
+            # the output of the command before it.
+            flush()
+            current, buf, lost = None, [], True
+            continue
+        if lost and current is None and line.strip() and _strip_prompt(line) in known:
+            current, buf, lost = _strip_prompt(line), [], False
             continue
         if has_markers:
             if marker.startswith("! CMD:"):
@@ -175,7 +191,7 @@ def _parse_device(host, body, expected):
             continue
         if current is None:
             continue
-        if prompt_only.match(line.strip()):
+        if prompt_only.match(line.strip()) or line.strip().lower() in prompts:
             continue
         buf.append(line)
     open_at_end = current is not None
@@ -232,7 +248,8 @@ def _device_chunks(text):
             if END_MARKER not in map(_marker, rest):
                 for k in range(j, nxt):
                     found = [m for m in map(_marker, parts[k][2]) if m]
-                    if any(m.startswith("! script_id:") for m in found):
+                    first = next((l.strip() for l in parts[k][2] if l.strip()), "")
+                    if any(m.startswith(("! script_id:", HAS_END)) for m in found) or ANY_HEADER_RE.search(first):
                         break  # another device's script starts here, its header was not recognised
                     if found:
                         last = k
@@ -265,9 +282,13 @@ def parse_output(text, expected_commands=None):
         key = device["host"].lower()
         if key in seen:
             before = devices[seen[key]]
-            if device["status"] != "ok" and before["status"] == "ok":
+            if before["status"] == "ok" and (device["status"] != "ok"
+                                             or (before["_ended"] and device["_ended"] is False)):
                 warnings.append(f"{device['host']} appears more than once; the copy that failed was ignored")
                 continue
+            if device["ip"] != before["ip"]:
+                warnings.append(f"{device['host']} appears with two addresses ({before['ip']} and {device['ip']}). If "
+                                "these are two devices, only the last one is assessed: give them different names.")
             warnings.append(f"{device['host']} appears more than once; last copy used")
             devices[seen[key]] = device
         else:

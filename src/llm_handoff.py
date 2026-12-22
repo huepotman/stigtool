@@ -12,7 +12,7 @@ import json
 import re
 
 import rules as engine
-from redact import redact, redact_prose
+from redact import redact, redact_prose, redact_regex
 
 FORMAT = "stigtool-conditions-1"
 
@@ -72,7 +72,8 @@ A CONDITION is a JSON object with these fields:
   "order"        for "exact" only: "any" (default) or "same" when the order of the lines matters (access lists).
                  "exact" is a drift check: "text" is a block of configuration, one line per line, and the output (or
                  each section, without its first line) must have exactly those lines. Keep the indentation; start a
-                 line with "re:" for a regex where devices differ, e.g. "re:^description ".
+                 line with "re:" for a regex where devices differ, e.g. "re:description .*". The regex must fit
+                 the whole line and stands for ONE line; "re*:" stands for any number of lines, also none.
   "text" may also be "role:NAME" with check "has" to require a description in that role.
 
 PORT ROLES (this team's interface-description keywords; a port with no matching description has no role):
@@ -156,8 +157,9 @@ def build_prompt(control, rule, platform, goal="", good="", bad="", samples=None
     if (rule.get("pass_logic") or {}).get("conditions"):
         today = answer_for_rule(rule)
         for c in today["pass_conditions"] + today["na_conditions"]:  # a baseline or a quoted line may hold a secret
-            if c.get("how") != "regex" and c.get("check") not in ("pattern", "no_pattern"):
-                c["text"] = clean(c.get("text", ""))
+            if mask:
+                is_regex = c.get("how") == "regex" or c.get("check") in ("pattern", "no_pattern")
+                c["text"] = (redact_regex if is_regex else redact)(c.get("text", ""))
         parts.append("THE RULE TODAY (improve it or replace it):\n```json\n"
                      f"{json.dumps(today, indent=1)}\n```")
     elif rule.get("commands"):
@@ -269,6 +271,8 @@ def _condition(raw, n, where, commands, problems):
             c[key] = "\n".join(str(f).strip() for f in c[key] if str(f).strip())
         c[key] = str(c[key] or "")
     for key in ("command", "section", "section_how", "if_none", "check", "text", "how", "op"):
+        if key == "text" and isinstance(c[key], list):  # a baseline given as a list of lines
+            c[key] = "\n".join(str(line) for line in c[key])
         c[key] = str(c[key] if c[key] is not None else "")
     c["value"] = "" if c["value"] in (None, "") else str(c["value"])
     if c["check"] == "exact" and c.get("order") not in (None, "any", "same"):
@@ -299,7 +303,10 @@ def parse_answer(text):
     if not isinstance(data, dict):
         raise ValueError("The answer must be one JSON object.")
     problems = []
-    commands = [str(c).strip() for c in data.get("commands") or [] if str(c).strip()]
+    if not isinstance(data.get("commands") or [], (list, str)):
+        raise ValueError("'commands' must be a list.")
+    raw = data.get("commands") or []
+    commands = [str(c).strip() for c in ([raw] if isinstance(raw, str) else raw) if str(c).strip()]
     conds = {}
     for key, label in (("pass_conditions", "Not a Finding condition"), ("na_conditions", "Not Applicable condition")):
         raw = data.get(key) or []

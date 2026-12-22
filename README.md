@@ -87,7 +87,8 @@ The **Assessment** tab is one page with four steps, top to bottom:
 
 To open an older run, use *File > Open previous assessment run*. If a rule or group changes after the results were
 made, a yellow **Out of date** bar appears with a **Re-run now** button; re-running keeps your review decisions.
-A decision has to be confirmed again when the recommended result or the STIG's check text changed since it was made.
+A decision has to be confirmed again when the recommended result or the STIG's check text changed since it was made, or
+when a device fails that did not fail then.
 Importing a file that is not SolarWinds output is refused and leaves the current results alone.
 
 ## Setting up (Set up and rules)
@@ -118,7 +119,8 @@ Importing a file that is not SolarWinds output is refused and leaves the current
    **Drift checks:** the condition *has EXACTLY these lines* compares a section (or a whole output) with a baseline you
    paste or copy from the sample. The result lists every line that is missing and every line that is extra. Order does
    not matter unless you tick it. Start a line with `re:` to give a pattern for a line that differs per device, e.g.
-   `re:^description`. To check a number of neighbors, use *has a number of matching lines* instead.
+   `re:description .*`. The pattern has to fit the whole line and stands for one line; `re*:` stands for any number of
+   lines, also none. To check a number of neighbors, use *has a number of matching lines* instead.
 
    **Try drafts on real output** (Rules menu; the button on the Rules tab only shows while there are drafts)
    turns the starter drafts into tested, active rules, all in one window:
@@ -148,7 +150,7 @@ Importing a file that is not SolarWinds output is refused and leaves the current
    SolarWinds; IP addresses are ignored). On the tab itself, **Find** filters the device list, and **Move to group**
    works on every selected device.
 4. **Fix commands:** review the fix commands that hardening scripts use (see *Hardening scripts* below). STIGs are
-   grouped by product. **Only STIGs a device group uses** (on by default) keeps the count to fixes that can
+   grouped by product. **Only STIGs groups use** (on by default) keeps the count to fixes that can
    actually reach a device. Ctrl+S saves without marking reviewed.
 
 *Help > Quick start* shows both workflows on one page; it opens by itself the first time on each PC.
@@ -315,7 +317,8 @@ Each rule can carry fix commands in two boxes:
 **Fix commands are reviewed separately from the rule.** A rule's tests prove its *check* works, not that its fix is
 right, so fix commands are not in the rule editor. They are edited and reviewed on *Set up and rules > Fix commands*:
 - Each rule's fix shows as **Not reviewed**, **Reviewed**, or **Rule changed - re-check**.
-- **Only reviewed fixes go into hardening scripts.** Unreviewed ones are left out and listed at the top of the script.
+- **Only reviewed fixes go into hardening scripts.** Unreviewed ones are left out and listed in
+  `..._NOT_INCLUDED.txt`.
 - The review covers the fix *and* the rule logic it depends on. If someone changes the rule's show commands or
   conditions, the fix goes back to **Rule changed - re-check**, because `{each failing section of condition 2}` may
   now point at a different condition. Changing only the rule's wording or tests does not.
@@ -334,8 +337,13 @@ and `..._IMPACTFUL.txt`, so the safe changes can go out on their own. There are 
 `_NOT_INCLUDED.txt` (all comments, so it is safe if someone does paste it):
 - a site value it uses is not set (**Set the missing site values...** opens them);
 - it still has a `<PLACEHOLDER>` of any kind, or a per-port fix found no port to go under;
-- DHCP snooping or ARP inspection, when no trusted uplink is known: turning it on would cut the switch off;
-- login changes (AAA, SSH, vty): all of a device's login fixes go in together, or none do.
+- DHCP snooping or ARP inspection, when no trusted uplink is known: turning it on would cut the switch off (the trust
+  lines always come first, in the same script);
+- login changes (AAA, users, SSH, vty): all of a device's login fixes go in together, or none do. They are written in the
+  order they depend on each other;
+- it uses an access list whose own fix was left out;
+- a banner without its end character, or a site value that contains that character;
+- the failing part sits inside another section (e.g. an address family under `router bgp`): make that change by hand.
 
 Scripts from a run change the ports as they were when the output was collected. The tool asks before using output that
 is a week old or older.
@@ -402,7 +410,7 @@ for information.
 
 | Folder | What is in it |
 |---|---|
-| `src/` | the program (`checklist` CKL/CKLB files, `rules` matching engine, `collect` SolarWinds, `assess` groups/results/reports, `store` shared data files, `gui` screens) |
+| `src/` | the program (`checklist` CKL/CKLB files, `rules` matching engine, `collect` SolarWinds, `assess` groups/results/reports, `store` shared data files, `harden` hardening scripts, `redact` masking of secrets, `drafts` starter rules, `llm_handoff` AI prompts, `gui` screens) |
 | `data/rules/`, `data/groups/` | one file per rule / group |
 | `data/settings.json` | team settings: output format, manual-only controls, device moves, known devices |
 | `data/templates/` | imported checklist files (read-only) and their catalogs, every release kept |

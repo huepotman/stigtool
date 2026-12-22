@@ -204,6 +204,10 @@ def _load_cklb(path):
 
 def _load_ckl(path):
     try:
+        Path(path).read_bytes().decode("utf-8")  # patched as UTF-8 text later on
+    except UnicodeDecodeError:
+        raise ChecklistError(f"{Path(path).name} is not saved as UTF-8. Open it in STIG Viewer and save it again.")
+    try:
         return ET.parse(path)
     except ET.ParseError as e:
         raise ChecklistError(f"{Path(path).name} is not valid CKL XML: {e}")

@@ -67,7 +67,7 @@ TAG_ORDER = ["problem", "match", "section", "skipped"]
 
 INVALID_RE = re.compile(
     r"^\s*(% ?(Invalid input|Incomplete command|Ambiguous command|Unknown command|Unrecognized command"
-    r"|Invalid command|Permission denied|Access denied)"
+    r"|Invalid command|Permission denied|Access denied|This command is not authori[sz]ed)"
     r"|(% ?|Error: ?)?((AAA |Command )?authorization failed|Command authorization (failed|denied))"
     r"|Line has invalid autocommand|Syntax error)", re.I | re.M)
 
@@ -206,15 +206,21 @@ def _indent(line):
 
 
 def find_sections(lines, header_rx):
-    """[(header_index, [body_indexes])] - body is every following line indented deeper than the header."""
+    """[(header_index, [body_indexes])] - body is every following line indented deeper than the header. A blank line
+    ends it, unless the text goes on deeper than the header (show ip bgp neighbors has blank lines inside)."""
     out = []
     for i, line in enumerate(lines):
         if not line.strip() or not header_rx.search(line):
             continue
         depth, body, j = _indent(line), [], i + 1
-        while j < len(lines) and lines[j].strip() and _indent(lines[j]) > depth:
-            body.append(j)
-            j += 1
+        while j < len(lines):
+            k = j
+            while k < len(lines) and not lines[k].strip():
+                k += 1
+            if k == len(lines) or _indent(lines[k]) <= depth:
+                break
+            body.append(k)
+            j = k + 1
         out.append((i, body))
     return out
 
@@ -256,13 +262,21 @@ def _tree(items):
     return root
 
 
-def baseline_block(text, sectioned):
+def baseline_block(cond):
     """The expected lines as a tree. For sections the first line (interface X, line vty 0 4) may be pasted too: a
-    single outermost line with everything else under it is the section header, which is not compared."""
-    tree = _tree(list(enumerate(split_lines(text))))
-    if sectioned and len(tree) == 1 and tree[0][2]:
+    single outermost line that is such a first line, with everything else under it, is not compared."""
+    tree = _tree(list(enumerate(split_lines(cond["text"]))))
+    if cond["scope"] != "all" and len(tree) == 1 and tree[0][2] and cond["section"].strip() \
+            and matcher(cond["section"], cond["section_how"], cond["ignore_case"]).search(tree[0][1]):
         return tree[0][2]
     return tree
+
+
+def _line_pattern(text, ignore_case=False):
+    """(regex, any number) of a baseline line 're:PATTERN' (one line) or 're*:PATTERN' (any number of lines, also
+    none), or (None, False) for an ordinary line. The pattern has to fit the whole line."""
+    m = re.match(r"re(\*?):\s*(.*)$", text)
+    return (re.compile(m.group(2), re.I if ignore_case else 0), bool(m.group(1))) if m else (None, False)
 
 
 def _compare(expected, actual, ordered, ignore_case, path=""):
@@ -271,14 +285,15 @@ def _compare(expected, actual, ordered, ignore_case, path=""):
         return t.lower() if ignore_case else t
 
     left, missing, extra, matched, moved, pairs = list(actual), [], [], [], [], []
-    regexes = [e for e in expected if e[1].startswith("re:")]
-    for want in [e for e in expected if not e[1].startswith("re:")] + regexes:
-        if want[1].startswith("re:"):
-            rx = re.compile(want[1][3:].strip(), re.I if ignore_case else 0)
-            got = [a for a in left if rx.search(a[1])]
+    patterns = [(e, *_line_pattern(e[1], ignore_case)) for e in expected]
+    # the exact lines take theirs first, then the patterns for one line, then the ones for any number
+    for want, rx, many in sorted(patterns, key=lambda p: (p[1] is not None, p[2])):
+        if rx:
+            got = [a for a in left if rx.fullmatch(a[1])]
+            got = got if many else got[:1]
         else:
             got = [a for a in left if norm(a[1]) == norm(want[1])][:1]
-        if not got:
+        if not got and not many:
             missing.append(path + want[1])
         for a in got:
             left.remove(a)
@@ -367,7 +382,7 @@ def describe_parts(cond):
     elif check == "pattern":
         tail = f"matches pattern {_quote(c['text'])}"
     elif check == "exact":
-        n = sum(1 for _ in _flat(baseline_block(c["text"], c["scope"] != "all")))
+        n = sum(1 for _ in _flat(baseline_block(c)))
         tail = (f"has exactly the {n} baseline line(s)" + (" in the same order" if c.get("order") == "same" else "")
                 + ", nothing missing or extra")
     else:
@@ -398,12 +413,11 @@ def condition_problems(cond, commands=None):
             errs.append(f"unknown comparison {c['op']!r}")
     try:
         if c["check"] == "exact":
-            block = baseline_block(c["text"], c["scope"] != "all")
+            block = baseline_block(c)
             if c["text"].strip() and not block:
                 errs.append("the baseline has no configuration lines (only blank lines or comments)")
             for _, t in _flat(block):
-                if t.startswith("re:"):
-                    re.compile(t[3:].strip())
+                _line_pattern(t)
         else:
             how = "regex" if c["check"] in ("pattern", "no_pattern") else c["how"]
             matcher(c["text"], how, c["ignore_case"])
@@ -427,7 +441,7 @@ def _check_unit(c, lines, idxs, rx):
     marks = []
     if check == "exact":
         missing, extra, matched, moved = _compare(
-            baseline_block(c["text"], c["scope"] != "all"), _tree([(i, lines[i]) for i in idxs]),
+            baseline_block(c), _tree([(i, lines[i]) for i in idxs]),
             c.get("order") == "same", c["ignore_case"])
         notes = [f"{len(items)} line(s) {what}: {_some(items)}" for what, items in (
             ("missing", missing), ("extra", [t for _, t in extra]), ("out of order", [t for _, t in moved])) if items]
@@ -440,16 +454,17 @@ def _check_unit(c, lines, idxs, rx):
         for i in idxs:
             offsets.append((pos, i))
             pos += len(lines[i]) + 1
-        hit_lines = set()
+        hit_lines, empty_hit = set(), False
         for m in rx.finditer(text):
             if m.end() == m.start():
+                empty_hit = True  # a pattern of lookaheads only: true, but there is nothing to colour
                 continue
             for start, i in offsets:
                 if start <= m.end() - 1 and start + len(lines[i]) >= m.start():
                     hit_lines.add(i)
         tag = "match" if check == "pattern" else "problem"
         marks = [(i, tag) for i in sorted(hit_lines)]
-        found = bool(hit_lines)
+        found = bool(hit_lines) or (check == "no_pattern" and empty_hit)
         ok = found if check == "pattern" else not found
         return ok, ("pattern found" if found else "pattern not found"), marks
 
@@ -536,7 +551,8 @@ def eval_condition(cond, outputs):
     if drift and not ok:
         note += " | " + " | ".join(drift[:5]) + (f" | and {len(drift) - 5} more section(s)" if len(drift) > 5 else "")
     # The first line of each failing section (e.g. "interface GigabitEthernet1/0/5") - used by hardening scripts.
-    failed_sections = [lines[i].strip() for i in failed] if c["scope"] == "every" else []
+    # A section inside another one keeps its indentation: its first line alone is not enough to get back to it.
+    failed_sections = [lines[i].rstrip() for i in failed] if c["scope"] == "every" else []
     return {"ok": ok, "note": note, "marks": {c["command"]: marks}, "failed_sections": failed_sections}
 
 

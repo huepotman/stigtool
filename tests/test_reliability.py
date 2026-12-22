@@ -184,7 +184,7 @@ class SecretTests(Case):
         rep = {}
         store.export_rules(self.tmp / "e.json", report=rep)
         self.assertNotIn("HUSH", (self.tmp / "e.json").read_text(encoding="utf-8"))
-        self.assertEqual(rep, {"samples_left_out": 0})
+        self.assertEqual(rep, {"samples_left_out": 0, "secret_conditions": []})
         self.assertIn("HUSH", store.load_rules()["rules"][0]["tests"][0]["outputs"]["c"])  # ours keeps the original
 
 
