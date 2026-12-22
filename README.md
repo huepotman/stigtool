@@ -101,7 +101,7 @@ again)** means a result was changed after its checklist was written.
 2. **Import:** click **Import SolarWinds output...** and check each device landed in the right group. With many
    devices, use **Find** and **Show** (*Not in a group yet*, *Collection failed or invalid*, or one group), click
    **Select all shown**, then **Change group of the N selected devices...**. The move is remembered for future runs.
-   While devices still need a group, the device list takes half the page. When a run is already loaded, the import asks:
+   While devices still need a group or were not collected, the device list stays open. When a run is already loaded, the import asks:
    start a **new run**, a new run that **brings over the review comments** (each has to be confirmed), or **add to
    the current run** - for devices that failed the first time; the review decisions stay.
 3. **Review:** the tool *suggests* a result for each check; you decide. *Open* = failed the check, *Not a Finding* =
@@ -109,8 +109,9 @@ again)** means a result was changed after its checklist was written.
    line says so: collect it again first. The list opens on **Needs your decision**: Open and
    Not Reviewed results nobody has looked at yet. Choose *Show: Everything* to see all of them, or *Typed but not
    applied* to find comments you still have to Apply. For each one, type
-   why in **Reviewer comment** and click **Apply** (the list then moves on to the next one). On a small screen, steps 1-2
-   and the device list are folded away once results are loaded; the buttons at the top right bring them back.
+   why in **Reviewer comment** and click **Apply** (the list then moves on to the next one). **Alt+Down** / **Alt+Up** go to the
+   next / previous result without deciding, and **Use my last comment** puts the comment of your last Apply in the box.
+   Steps 1-2 and the device list are folded away once there are results; the buttons at the top right bring them back.
    With several results selected, *Keep each one's result* is preset: Apply then only writes the comment.
    - **To agree,** keep the result as it is. It then stops counting as "needs your decision".
    - **To change it,** pick another result first. Any change needs a reviewer comment. A change you made but did not **Apply** is kept if you click another result, and the tool warns you

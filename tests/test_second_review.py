@@ -39,6 +39,31 @@ class Hurry(base.GuiCase):
         rule = tab.results()["controls"][key]["rule_id"]
         self.assertEqual(opened.call_args[0][3]["id"], rule)
 
+    def test_mark_reviewed_keeps_the_editing_lock(self):
+        app, _ = self.ready()
+        rule = next(r for r in app.rules_db["rules"])
+        stig, vuln = rule["stig_id"], rule["vuln_id"]
+        store.modify_rule(rule["id"], lambda r: store.set_rule_check_hash(r, stig, vuln, "older text"))
+        app.load_data()
+        ed = gui.RuleEditor.open(app, stig, app.index[stig]["controls"][vuln], app.rule_by_id(rule["id"]), lambda: None)
+        self.addCleanup(ed.close)
+        self.assertTrue(store._lock_path("rule", rule["id"]).exists())
+        ed._mark_reviewed()
+        self.assertTrue(store._lock_path("rule", rule["id"]).exists())
+        self.assertIn(ed, app.open_editors)
+        self.assertEqual(store.load_rules()["rules"][0]["review_log"][-1]["release"], app.index[stig]["release"])
+
+    def test_the_next_result_without_deciding(self):
+        app, tab = self.ready()
+        rows = tab.res_tree.get_children()
+        tab.comment.insert("1.0", "half a reason")
+        tab.step(1)
+        app.update()
+        self.assertEqual(tab.res_tree.selection(), (rows[1],))
+        tab.step(-1)
+        app.update()
+        self.assertEqual(gui.text_get(tab.comment).strip(), "half a reason")
+
     def test_the_parts_of_a_result_stand_out(self):
         app, tab = self.ready()
         key = tab.selected_keys()[0]
