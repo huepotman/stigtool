@@ -82,6 +82,41 @@ class Hurry(base.GuiCase):
         self.assertEqual(ask(lambda b: b.tk.call(b.protocol("WM_DELETE_WINDOW")), ok, "ok", "line\n" * 200), "ok")
         self.assertFalse(app.tk.eval("grab current"))
 
+    def test_devices_in_no_group_and_the_written_line(self):
+        app = self.start()
+        self.feed(base.output(["LAB-1", "FOO-9"]))
+        tab = app.assess
+        gui.text_set(tab.comment, "ticket 1")
+        tab.apply()
+        app.update()
+        self.assertIsNotNone(tab.last_apply)
+        tab.comment.event_generate("<Control-z>")
+        app.update()
+        self.assertIsNone(tab.last_apply)
+        tab.reviewer.set("Pat")
+        tab.write(False)
+        app.update()
+        self.assertTrue(any("because in no group: FOO-9" in str(m) for _, _, m in self.said))
+        self.assertTrue(tab.written.winfo_manager())
+        tab.last_saved = -9
+        gui.text_set(tab.comment, "ticket 2")
+        tab.apply()
+        self.assertIn("Changed since", tab.written_label.cget("text"))
+        self.stop(app)
+        app = self.start()  # the next day
+        self.assertTrue(app.assess.written.winfo_manager())
+        self.choose("Start a new run WITHOUT")
+        self.feed(base.output(["LAB-1"]), "b.txt")
+        self.assertFalse(app.assess.written.winfo_manager())  # that was the other run
+
+    def test_the_line_with_the_next_thing_goes_there(self):
+        app = self.start()
+        app.index = {}
+        app.show_next_step()
+        app.next_step.event_generate("<Button-1>")
+        app.update()
+        self.assertEqual(app.page.get(), "checklists")
+
     def test_the_parts_of_a_result_stand_out(self):
         app, tab = self.ready()
         key = tab.selected_keys()[0]

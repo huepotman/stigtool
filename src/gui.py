@@ -1073,6 +1073,9 @@ def progress(parent, text):
 def open_folder(path):
     try:
         os.startfile(path)  # Windows
+    except FileNotFoundError:
+        messagebox.showinfo("Not there any more", f"It was moved, renamed or deleted:\n{path}\n\nFile > Open output folder shows "
+                                                  "all packages.")
     except Exception:
         pass
 
@@ -1123,6 +1126,8 @@ class App(tk.Tk):
         self.title_label.pack(side="left")
         self.next_step = ttk.Label(head, text="", foreground=HEADING, font=STRONG)
         self.next_step.pack(side="left", padx=(16, 0))
+        self.next_step.bind("<Button-1>", lambda e: self.next_page is not None and self.go_to(self.next_page))
+        self.next_page = None
         self.steps = StepBar(head, self)
 
         self.nb = ttk.Notebook(self, style="Pages.TNotebook", takefocus=0)
@@ -1290,7 +1295,9 @@ class App(tk.Tk):
                 ("turn on rules - " + (f"{drafts_} drafts are waiting (3 Rules, on the left)" if drafts_ else
                                        "make the first one (3 Rules, on the left)"))
                 if not active else "")
-        self.next_step.configure(text=f"Next: {todo}" if todo else "")
+        self.next_page = (self.checklists if not self.index else self.groups if not self.groups_db.get("groups") else self.queue) \
+            if todo else None
+        self.next_step.configure(text=f"Next: {todo}" if todo else "", cursor="hand2" if todo else "")
         self.steps.show(self.mode.get() == "run" and not todo)
 
     def go_to(self, tab):
@@ -1752,8 +1759,10 @@ class StepBar(ttk.Frame):
     def show_next_button(self):
         """Only the button of the step that is next is blue."""
         tab, now = self.app.assess, self.full[1]
-        ready = bool(tab.results()) and tab.all_decided and now not in (0, 1)
-        for b, on in ((tab.collect_btn, now == 0), (tab.import_btn, now == 1), (tab.write_btn, ready)):
+        ready = bool(tab.results()) and tab.all_decided and now not in (0, 1) and not tab.is_written()
+        for b, on in ((tab.change_btn, bool(self.app.run) and not self.app.run.get("results")),
+                      (tab.collect_btn, now == 0 and bool(self.app.groups_db.get("groups"))), (tab.import_btn, now == 1),
+                      (tab.write_btn, ready)):
             b.configure(style="Accent.TButton" if on else "TButton")
 
     def fit(self):
@@ -1888,8 +1897,8 @@ class ChecklistsTab(ttk.Frame):
             self.tree.item(fam_iid, tags=("family", "warn") if warn else ("family",),
                            values=("", f"{len(self.tree.get_children(fam_iid))} STIG(s)", n, auto, manual, todo,
                                    review, f"{warn} STIG(s) need attention - open to see" if warn else "OK"))
-        empty_hint(self.tree, "No checklists yet. Click 'Import checklist file(s)...' and pick the blank .ckl or .cklb "
-                              "file of each STIG.")
+        empty_hint(self.tree, "No checklists yet. Click 'Import checklist file(s)...' and pick the blank checklist of each STIG.\n"
+                              "No such file? In STIG Viewer: open the STIG, create a new checklist from it, save it (.ckl or .cklb).")
         focus_first(self.tree)
         keep = [k for k in keep if self.tree.exists(k)]
         if keep:
@@ -6571,9 +6580,10 @@ class AssessTab(ttk.Frame):
         self.manual_note = fit_text(tk.Label(rev, text="", bg=INFO_BG, fg=INK, anchor="w", padx=8, pady=3, highlightthickness=1,
                                              highlightbackground=BORDER),
                                     pad=28)
-        self.failed_note = fit_text(tk.Label(rev, text="", bg=BAD_BG, fg=INK, anchor="w", padx=8, pady=3, highlightthickness=1,
-                                             highlightbackground=BORDER),
-                                    pad=28)
+        self.failed_bar = tk.Frame(rev, bg=BAD_BG, highlightthickness=1, highlightbackground=BORDER)
+        ttk.Button(self.failed_bar, text="Import again...", command=self.do_import).pack(side="right", padx=6, pady=3)
+        self.failed_note = fit_text(tk.Label(self.failed_bar, text="", bg=BAD_BG, fg=INK, anchor="w", padx=8, pady=3))
+        self.failed_note.pack(side="left", fill="x", expand=True)
 
         self.review_split = inner = ttk.PanedWindow(rev, orient="horizontal")
         inner.pack(fill="both", expand=True, pady=4)
@@ -6604,6 +6614,7 @@ class AssessTab(ttk.Frame):
         self.comment.grid(row=1, column=1, sticky="we", pady=(4, 0))
         self.unapplied = fit_text(ttk.Label(act, text="", foreground=BAD))  # what to do, or that it is not applied
         self.unapplied.grid(row=3, column=0, columnspan=2, sticky="we")
+        self.unapplied.grid_remove()
         ab = FlowFrame(act)
         ab.grid(row=2, column=0, columnspan=2, sticky="we", pady=4)
         act.columnconfigure(1, weight=1)
@@ -6614,6 +6625,7 @@ class AssessTab(ttk.Frame):
             w.bind("<Alt-Up>", lambda e: self.step(-1))
         self.final_box.bind("<Control-Return>", lambda e: (self.too_soon() or self.apply(), "break")[-1])
         self.res_tree.bind("<Control-z>", lambda e: self.undo())
+        self.comment.bind("<Control-z>", lambda e: self.undo() if self.last_apply and not text_get(self.comment).strip() else None)
         self.res_tree.bind("<Control-a>", lambda e: (self.res_tree.selection_set(self.res_tree.get_children()), "break")[-1])
         ab.add(ttk.Button(ab, text="Use my last comment", command=self.repeat_comment), padx=(0, 4))
         ab.add(ttk.Button(ab, text="Open rule", command=self.open_rule), padx=(0, 4))
@@ -6643,6 +6655,8 @@ class AssessTab(ttk.Frame):
         self.waiting = False  # a script was copied and its output not imported yet
         # (run, group) -> (what was written, all of it finished?), on this PC
         self.wrote = {(r, g): (then, whole) for r, g, then, whole in saved_wrote()}
+        self.where = {tuple(w[:2]): w[2:] for w in store.load_my_view().get("wrote_where") or []
+                      if isinstance(w, list) and len(w) == 5}  # (run, group) -> [folder, text, "good" or "warn"]
         self.written = tk.Frame(step4)  # 'Last written: <folder> - Open folder', shown after writing
         self.written_mark = tk.Label(self.written)
         self.written_mark.pack(side="left", padx=(8, 0))
@@ -6710,10 +6724,10 @@ class AssessTab(ttk.Frame):
         reason of a result must stay readable."""
         room = not (self.short and self.compact and self.compact[0] and (self.open_devices.get() or self.open_setup.get()))
         if self.crowded() and self.unapplied.cget("text").startswith("Agree?"):
-            self.unapplied.configure(text="")
+            self.hint(text="")
         self.comment.configure(height=3 if room and not self.tiny else 2)
-        for note in (self.manual_note, self.failed_note):
-            if note.cget("text") and room and not (self.tiny and note is self.manual_note):  # (the chip has its number)
+        for note, label in ((self.manual_note, self.manual_note), (self.failed_bar, self.failed_note)):
+            if label.cget("text") and room and not (self.tiny and note is self.manual_note):  # (the chip has its number)
                 if not note.winfo_manager():
                     note.pack(fill="x", before=self.review_split, pady=(6, 2))
             else:
@@ -6732,8 +6746,8 @@ class AssessTab(ttk.Frame):
         self.vars = {}
         groups = self.app.groups_db.get("groups", [])
         if not groups:
-            ttk.Label(self.group_frame, text="No device groups yet - create them first (2 Device groups, on "
-                                             "the left).").pack(side="left")
+            ttk.Label(self.group_frame, text="The tool is not set up yet. Click the blue 'Next: ...' line above."
+                      ).pack(side="left")
             return
         # One dropdown of ticked groups: stays one line however many groups there are.
         self.group_btn = ttk.Menubutton(self.group_frame, width=60)
@@ -6966,12 +6980,13 @@ class AssessTab(ttk.Frame):
             self.manual_note.configure(text="")
             self.failed_note.configure(text="")
             self.place_notes()
-            self.written.pack_forget()
+        self.show_written()
         self.write_btn.configure(text=f"Write checklist package for {gid}" if res else "Write checklist package")
         if not res:
             self.next_btn.place_forget()
             self.show_counts({})
-            empty_hint(self.res_tree, "No results yet. Do steps 1 and 2 above.")
+            empty_hint(self.res_tree, "No results yet: none of the devices is in a group.\nIn the list above click 'Select all shown', "
+                       "then 'Change group of selected devices...'." if self.app.run else "No results yet. Do steps 1 and 2 above.")
             self.show_detail()
             self.app.steps.refresh()
             return
@@ -7028,7 +7043,9 @@ class AssessTab(ttk.Frame):
         empty_hint(self.res_tree, "No results match this filter." if not f.startswith("Needs") else
                    f"{gid} is done. Next: choose {more[0]} in the Group box above; it still needs decisions." if more else
                    (f"The tool checked {len(res['controls']) - not_auto} of {len(res['controls'])}. " if not_auto else "") +
-                   "Nothing needs your decision. Next: step 4, write the checklist.\n" +
+                   ("Nothing needs your decision. " + ("Next: step 4, write the checklist." if not self.is_written() else
+                                                       "The checklist is written: click 'Open folder' below."
+                                                       + (" Finish the rest in STIG Viewer." if not_auto else ""))) + "\n" +
                    ("The rest has no rule: turn on more rules (3 Rules), or click 'No rule' above and set them by hand.\n"
                     if not_auto else "") + "(Choose Show: Everything to see all "
                    "results.)")
@@ -7054,9 +7071,9 @@ class AssessTab(ttk.Frame):
 
     def failed_text(self, gid, failed):
         names = ", ".join(d["host"] for d, _ in failed[:4]) + (f" and {len(failed) - 4} more" if len(failed) > 4 else "")
-        return (f"Do this first: {names} could not be checked ({textwrap.shorten(failed[0][1], 70, placeholder='...')}). Checks that need that output stay Not "
-                f"Reviewed for all of {gid}. Collect again from just those devices, import the file and choose 'Add to the "
-                "current run'.")
+        return (f"Do this first: {names} could not be checked ({textwrap.shorten(failed[0][1], 70, placeholder='...')}). Run the "
+                f"script again in SolarWinds on just {'that device' if len(failed) == 1 else 'those devices'}, then import that file. "
+                f"Until then checks of {gid} stay Not Reviewed.")
 
     def selected(self):
         res = self.results()
@@ -7125,7 +7142,7 @@ class AssessTab(ttk.Frame):
                 before[1] < self.many[1] or before[1] > self.many[1]):
             self.several[self.many] = self.several.pop(before)  # rows were added to the selection, or taken out
         self.shown = (self.group_var.get(), self.selected_keys()[0]) if len(sel) == 1 else None
-        self.unapplied.configure(text="")
+        self.hint(text="")
         if not sel:
             text_set(self.detail, "Click a result in the list on the left. The reason for it is shown here."
                      if self.results() else "", readonly=True)
@@ -7183,6 +7200,11 @@ class AssessTab(ttk.Frame):
             lines.append(("There is no rule for this check in this group, so the tool did not check it. The checklist keeps "
                           f"its current value ({STATUS_LABELS.get(c.get('template_status'), '?')}) unless you set a final "
                           "result here.", "note"))
+        if self.tiny:
+            top = [x for x in lines if x[1] in ("ask", "title", "meta")]
+            at = max([i + 1 for i, x in enumerate(lines) if x[1] in ("why", "again")], default=0)
+            lines = [x for x in lines[:at] if x not in top] + top[lead == "NEEDS YOUR DECISION":] + [x for x in lines[at:] if x not in top]
+            lead = lead if why else ""
         lines.append(("Open = failed the check. Not a Finding = passed. Not Applicable = does not apply to these "
                       "devices. Not Reviewed = could not be checked.", "small"))
         text_parts(self.detail, lines)
@@ -7194,9 +7216,14 @@ class AssessTab(ttk.Frame):
         self.final_var.set(final if final and recommended == c["recommended"] else self.loaded[0])
         text_set(self.comment, comment)
         if self.shown in self.pending:
-            self.unapplied.configure(text="Changed but not applied yet - click Apply to keep it.", foreground=BAD)
+            self.hint(text="Changed but not applied yet - click Apply to keep it.", foreground=BAD)
         elif assess.needs_decision(c) and not self.crowded():
-            self.unapplied.configure(text="Agree? Say why, then Apply. If not, pick another result first.", foreground=MUTED)
+            self.hint(text="Agree? Say why, then Apply. If not, pick another result first.", foreground=MUTED)
+
+    def hint(self, text, foreground=BAD):
+        """The line under Apply; without a text it takes no room (the reason of the result gets it)."""
+        self.unapplied.configure(text=text, foreground=foreground)
+        self.unapplied.grid() if text else self.unapplied.grid_remove()
 
     def crowded(self):
         """No height to spare: the reason of a result comes before the hints."""
@@ -7237,9 +7264,9 @@ class AssessTab(ttk.Frame):
                         "previous assessment run)") if commented else "Start a new run (a new assessment; the old one stays under File > Open previous "
                        "assessment run)": "new"}
             if commented:
-                options = {"Start a new run and bring over the review comments (each has to be confirmed)": "carry",
+                options = {"Start a new run and bring over the review comments - a new check of the devices (confirm each comment)": "carry",
                            **options}
-            options[f"Add to the current run (devices you collected again: {both} replaced, "
+            options[f"Add to the current run - devices that failed or were missing ({both} replaced, "
                     f"{len(run['devices']) - both} added; your comments stay)"] = "add"
             retry = both == len(run["devices"]) < len(old["devices"])  # part of the run again: most likely a retry
             pick = ask_choice(self, "Import", f"{len(run['devices'])} device(s) found in {run['source_name']}. What is this "
@@ -7275,20 +7302,21 @@ class AssessTab(ttk.Frame):
         self.arrange()
         msg = ([f"Added to the run: {len(added['added'])} new, {len(added['replaced'])} replaced."
                 + (f" {', '.join(added['kept'])} failed again; the earlier output was kept." if added["kept"] else "")]
-               if added else [f"{len(run['devices'])} device(s) imported."])
+               if added else [f"{len(run['devices'])} device(s) imported"
+                              + (f", but {len(bad) + len([h for h in nogroup if h not in dict(bad)])} need something from you first:"
+                                 if bad or nogroup else ". Next: decide on the results in the list (step 3).")])
         fixed = [h for h in (added or {}).get("replaced", []) if h not in dict(bad)]
         if fixed:
             msg.append(f"Now OK: {', '.join(fixed)}")
         if bad:
             msg.append("NOT USABLE: " + "; ".join(f"{h} ({state})" for h, state in bad[:5])
                        + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
-                       + ".\nUntil it is collected, checks of its group stay Not Reviewed. Do this first: run the script "
-                         "again on just those devices, import that file and choose 'Add to the current run'.")
+                       + ".\nRun the script again in SolarWinds on just those devices, import that file and choose 'Add to the "
+                         "current run'.")
         if nogroup:
-            msg.append(f"Not in any group (not assessed): {', '.join(nogroup[:10])}"
+            msg.append(f"NOT CHECKED, because in no group: {', '.join(nogroup[:10])}"
                        + (f" and {len(nogroup) - 10} more" if len(nogroup) > 10 else "")
-                       + ".\nTo fix: select it in the device list ('Show devices' brings it back), then 'Change group of "
-                         "selected devices...'.")
+                       + ".\nClick 'Show devices' (top right), select them, then 'Change group of selected devices...'.")
         if len(run.get("results", {})) > 1:
             msg.append(f"{len(run['results'])} groups to review: {', '.join(sorted(run['results']))}. Pick each one in the "
                        "Group box of step 3.")
@@ -7329,6 +7357,28 @@ class AssessTab(ttk.Frame):
         for text in shown:
             self.chip[text].configure(text=f" {'No rule' if text.startswith('Not automated') else text}  {counts[text]}")
         self.chips.show([self.chip[text] for text in shown])
+
+    def is_written(self):
+        """The group on screen was written, and nothing changed since."""
+        key = (self.app.run or {}).get("id"), self.group_var.get()
+        return key in self.wrote and self.wrote[key][0] == self.fingerprint(key[1])
+
+    def show_written(self):
+        """The 'Last written' line of the run and group on screen; it goes with them, also after a restart."""
+        key = (self.app.run or {}).get("id"), self.group_var.get()
+        if key not in self.where or key not in self.wrote or not self.results():
+            return self.written.pack_forget()
+        folder, text, kind = self.where[key]
+        if self.wrote[key][0] != self.fingerprint(key[1]):
+            kind, text = "warn", "Changed since, write it again.  " + text
+        left = [g for g in sorted(self.app.run["results"]) if (key[0], g) not in self.wrote]
+        for part in (self.written, self.written_mark, self.written_label):
+            part.configure(background=WARN_BG if kind == "warn" else GOOD_BG)
+        self.written_mark.configure(image=draw_marker(self, kind))
+        self.written_label.configure(text=text + (f"  Still to write: {', '.join(left[:5])}" if left else ""))
+        self.written_btn.configure(command=lambda: open_folder(folder))
+        if not self.written.winfo_manager():
+            self.written.pack(fill="x", pady=(0, 4))
 
     def fingerprint(self, gid):
         """Changes when anything that goes into this group's checklists changes."""
@@ -7427,14 +7477,15 @@ class AssessTab(ttk.Frame):
                 return messagebox.showerror("Not allowed", f"{c['vuln_id']} has a rule; choose a result.")
             picks[key] = (final, comment)
         if any(final != c["recommended"] for (final, _), c in zip(picks.values(), sel)) and not comment:
+            self.after_idle(self.comment.focus_set)
             return messagebox.showerror("Reason needed", "You are changing the suggested result. "
                                                          "Type a reviewer comment explaining why.")
         if comment and len(re.sub(r"\W", "", comment)) < 3:
             return messagebox.showerror("Reason needed", "Say why in a few words. An auditor will read this.")
         if not comment and any(final in ("open", "not_reviewed") for final, _ in picks.values()):
-            return messagebox.showerror("Reason needed", "Type a reviewer comment saying why you agree with this "
-                                                         "Open or Not Reviewed result, then Apply. That marks it "
-                                                         "as decided.")
+            self.after_idle(self.comment.focus_set)
+            return messagebox.showerror("Reason needed", "Type a few words in 'Reviewer comment', then click Apply.\n\nFor example: "
+                                                         "\"Banner is missing. Will be fixed, ticket 1234.\"")
         typed = {k: self.pending.get((self.group_var.get(), k), (None, ""))[1] for k in keys}
         other = [c for k, c in zip(keys, sel) if len(sel) > 1 and (
             (c.get("reviewer_comment") or "").strip() not in ("", comment) or typed[k] not in ("", comment))]
@@ -7596,6 +7647,7 @@ class AssessTab(ttk.Frame):
             return messagebox.showinfo("Write", "Nothing to write - import and assess a SolarWinds output first.")
         reviewer = self.reviewer.get().strip()
         if not reviewer:
+            self.after_idle(self.reviewer_box.focus_set)
             return messagebox.showerror("Reviewer", "Type your full name in 'Reviewer (full name)'. It is written into "
                                                     "the checklist as the person who reviewed these results.")
         store.save_my_view({"reviewer": reviewer})
@@ -7672,6 +7724,11 @@ class AssessTab(ttk.Frame):
             return messagebox.showerror("Nothing to write", f"The tool is set to write {checklist.FORMAT_LABELS[fmt]} files, and no "
                                         f"blank file of that kind was imported for {', '.join(missing[:6])}.\n\nImport one (1 "
                                         "Checklists, on the left), or change Team settings > Checklist output format.")
+        lost = [d["host"] for d, group, *_ in self.device_rows() if not group]
+        if lost:
+            summary = [f"NOT in any checklist, because in no group: {', '.join(lost[:6])}"
+                       + (f" and {len(lost) - 6} more" if len(lost) > 6 else "")
+                       + ". If one belongs here: No, then 'Show devices' > 'Change group of selected devices...'.", ""] + summary
         question = "Write an unfinished copy anyway?" if n or stale else "Write the other checklists anyway?" if missing else \
             "Write the checklists?"
         if not messagebox.askyesno("Not finished" if stop else "Write the checklists", "\n\n".join(stop + [question])
@@ -7703,21 +7760,15 @@ class AssessTab(ttk.Frame):
         files = [f for folder in folders for f in sorted(folder.glob(f"*{ext}"))]
         where = folders[0] if len(folders) == 1 else store.paths.output
         review = [f.name for f in folders if f.name.endswith("_REVIEW_REQUIRED")]
-        left = [g for g in sorted(run["results"]) if (run["id"], g) not in self.wrote]
-        self.app.steps.refresh()
-        colour = WARN_BG if missing or review else GOOD_BG
-        for part in (self.written, self.written_mark, self.written_label):
-            part.configure(background=colour)
-        self.written_mark.configure(image=draw_marker(self, "warn" if missing or review else "good"))
-        self.written_label.configure(
-            text=f"Last written {store.now()[11:16]}: {len(files)} checklist(s)"
-                 + (f" (NOT written: {', '.join(missing[:3])})" if missing else "") + " in "
-                 + (folders[0].name if len(folders) == 1 else f"{len(folders)} folders under {where}")
-                 + ("  - not finished (folder name ends in _REVIEW_REQUIRED)" if review else "")
-                 + (f"  Still to write: {', '.join(left[:5])}" if left else ""))
-        self.written_btn.configure(command=lambda: open_folder(where))
-        if not self.written.winfo_manager():
-            self.written.pack(fill="x", pady=(0, 4))
+        text = (f"Last written {store.now()[:16].replace('T', ' ')}: {len(files)} checklist(s)"
+                + (f" (NOT written: {', '.join(missing[:3])})" if missing else "") + " in "
+                + (folders[0].name if len(folders) == 1 else f"{len(folders)} folders under {where}")
+                + ("  - not finished" if review else ""))
+        for gid in groups:
+            if (run["id"], gid) in self.wrote and not any(x.startswith(f"{gid}: ") for x in failed):
+                self.where[run["id"], gid] = [str(where), text, "warn" if missing or review else "good"]
+        store.save_my_view({"wrote_where": [[*key, *value] for key, value in list(self.where.items())[-100:]]})
+        self.show_results()  # with the 'Last written' line
         if not (missing or review or failed):
             return  # all is well: the green line says it, with its 'Open folder'
         head = ([f"NOT written: {', '.join(missing)} - the blank {checklist.FORMAT_LABELS[fmt]} file was never imported.", ""]
@@ -7725,11 +7776,19 @@ class AssessTab(ttk.Frame):
                 f"{len(files)} checklist file(s):"] + [f"   {f.parent.name if len(folders) > 1 else ''}"
                                                        f"{'/' if len(folders) > 1 else ''}{f.name}" for f in files]
         if review:
-            head += ["", "Some checks are still Not Reviewed, need your decision, or have to be confirmed again, so the folder name ends "
-                         "in _REVIEW_REQUIRED. Finish them here or in STIG Viewer before submitting."]
+            every = [c for g in groups for c in run["results"][g]["controls"].values()]
+            blank = sum(1 for c in every if not c["rule_id"] and c["final"] is None)
+            other = sum(1 for c in every if c["rule_id"] and c["final"] == "not_reviewed" and not assess.needs_decision(c))
+            head += ["", "Still to do (that is why the folder name ends in _REVIEW_REQUIRED):"]
+            head += [f"   {n} result(s) need your decision: here, step 3"] if n else []
+            head += [f"   {other} check(s) are Not Reviewed: collect that device again, or check it by hand"] if other else []
+            head += [f"   {blank} check(s) have no rule: open the files in STIG Viewer and answer them there"] if blank else []
+        report = [x for x in report if not x.startswith(("Package written to", "Package marked", "NOT WRITTEN:"))
+                  and not x.endswith("still Not Reviewed.")]
+        report = ["Details:", *report] if any(report) else []
         if len(head) + len(report) > 30:
-            ImportReport(self, "\n".join(head) + "\n\nDetails:\n" + "\n".join(report), title="Written, but not complete")
-        elif messagebox.askyesno("Written, but not complete", "\n".join(head) + "\n\nDetails:\n" + "\n".join(report)
+            ImportReport(self, "\n".join(head) + "\n\n" + "\n".join(report), title="Written, but not complete")
+        elif messagebox.askyesno("Written, but not complete", "\n".join(head) + "\n\n" + "\n".join(report)
                                  + "\nOpen the folder now?", parent=self):
             open_folder(where)
 
