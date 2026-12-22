@@ -218,6 +218,24 @@ def draw_marker(widget, kind, gap=0):
     return root.markers[kind, gap]
 
 
+def draw_tick(widget, on, warn=False):
+    """The tick box of a row as an image, the same as every other tick box (warn: an exclamation mark after it)."""
+    root = widget._root()
+    if not hasattr(root, "ticks"):
+        root.ticks = {}
+    if (on, warn) not in root.ticks:
+        k = text_scale(widget)
+        n, x, one = round(16 * k), round(24 * k), max(1, round(k))
+        layers = [box(0, 0, n, n, 3 * k, ACCENT if on else RING), box(one, one, n - one, n - one, 2 * k, ACCENT if on else FIELD)]
+        if on:
+            layers.append(line([(n * .24, n * .52), (n * .43, n * .7), (n * .77, n * .32)], 1.7 * k, ON_ACCENT))
+        if warn:
+            layers += [box(x, 0, x + n, n, n / 2, WARN_DOT), line([(x + n / 2, n * .26), (x + n / 2, n * .55)], 2 * k, ON_ACCENT),
+                       line([(x + n / 2, n * .74), (x + n / 2, n * .75)], 2 * k, ON_ACCENT)]
+        root.ticks[on, warn] = paint(root, x + n, n, layers)
+    return root.ticks[on, warn]
+
+
 # ---------------------------------------------------------------- widget styles
 
 def apply_theme(root):
@@ -329,10 +347,12 @@ def apply_theme(root):
     style.configure("Treeview.Heading", font=STRONG, foreground=MUTED, background=HEAD_BG, relief="flat",
                     bordercolor=HEAD_BG, lightcolor=HEAD_BG, darkcolor=HEAD_BG, padding=(px(2), px(5)))
     style.map("Treeview.Heading", background=[("active", HERE_BG)], foreground=[("active", INK)])
+    # user1: the row is open, user2: nothing under it. Asked as "!user1": Tk 8.6.15 and later on Windows never finds a
+    # plain "user1" (the highest bit of a 32-bit number), and an open row would keep the arrow of a closed one.
     nothing = tk.PhotoImage(master=root, width=px(12), height=px(12))
     pictures.append(nothing)
-    style.element_create("Flat.Treeitem.indicator", "image", arrow(right, MUTED, None), ("user2", nothing),
-                         ("user1", arrow(down, MUTED, None)), sticky="w", padding=(px(3), 0, px(4), 0))
+    style.element_create("Flat.Treeitem.indicator", "image", arrow(down, MUTED, None), ("user2", nothing),
+                         ("!user1", arrow(right, MUTED, None)), sticky="w", padding=(px(3), 0, px(4), 0))
     style.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
         ("Flat.Treeitem.indicator", {"side": "left", "sticky": ""}), ("Treeitem.image", {"side": "left", "sticky": ""}),
         ("Treeitem.text", {"sticky": "nswe"})]})])
@@ -361,7 +381,7 @@ def apply_theme(root):
 
     # groups of controls, dividers, tabs, progress
     style.configure("TLabelframe", bordercolor=BG, relief="flat", borderwidth=0)
-    style.configure("TLabelframe.Label", font=STRONG, foreground=INK, background=BG)
+    style.configure("TLabelframe.Label", font=SUBTITLE, foreground=INK, background=BG)
     style.configure("Sash", sashthickness=px(6), gripcount=0, lightcolor=BG, bordercolor=BG, background=BG)
     style.configure("TPanedwindow", background=BG)
     pictures.append(paint(root, 4, 1, [box(0, 0, 4, 1, 0, BORDER)], BORDER))
@@ -404,7 +424,7 @@ def apply_theme(root):
         style.map(f"{name}.Toolbutton", background=[], relief=[], foreground=[])
     style.configure("Nav.Toolbutton", background=SIDE_BG, padding=(px(10), px(6)), anchor="w")
     style.map("Nav.Toolbutton", foreground=[("selected", ACCENT_PRESSED if LOOK == "light" else ACCENT)], font=[("selected", STRONG)])
-    style.configure("Small.Nav.Toolbutton", padding=(px(6), px(5)), anchor="center", font=(UI_FONT[0], 8))
+    style.configure("Small.Nav.Toolbutton", padding=(px(6), px(5)), anchor="center", font=(UI_FONT[0], 9))
     style.map("Small.Nav.Toolbutton", font=[])
     style.configure("Chip.Toolbutton", padding=(px(9), px(2)))
     style.configure("Step.Toolbutton", padding=(px(6), px(3)), foreground=MUTED)

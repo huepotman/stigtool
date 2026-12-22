@@ -33,7 +33,7 @@ import store
 from checklist import LABEL_TO_STATUS, STATUS_LABELS, STATUSES
 from look import (ACCENT, BAD, BAD_BG, BORDER, DEL_BG, FAINT, FIELD, FINDING_BG, FOUND_BG, GOOD, GOOD_BG, GROUP_BG, HEADING,
                   HEAD_BG, HIGHLIGHT, INFO_BG, INK, INS_BG, LOOKS, MONO, MUTED, NOTE_BG, OTHER, QUIET_BG, RESULT_COLOR, STATE_ROW, STATUS_ROW, STRIPE, STRONG, SUBGROUP_BG,
-                  SUBTITLE, ScrolledText, TITLE, UI_FONT, WARN, WARN_BG, apply_theme, draw_marker, framed, list_scrollbar, icon, text_scale)
+                  SUBTITLE, ScrolledText, TITLE, UI_FONT, WARN, WARN_BG, apply_theme, draw_marker, draw_tick, framed, list_scrollbar, icon, text_scale)
 
 RULE_STATES = ["draft", "active", "retired"]
 SHORT = {"not_a_finding": "NaF", "open": "Open", "not_applicable": "N/A", "not_reviewed": "NR"}
@@ -89,7 +89,8 @@ def config_wrap(widget, stripes=True):
         widget.tag_add("hang", "1.0", "end")
         if stripes:
             widget.tag_remove("stripe", "1.0", "end")
-            last = int(widget.index("end-1c").split(".")[0])
+            last = int(widget.index("end-1c linestart -1c").split(".")[0]) if widget.index("end-1c").endswith(".0") else \
+                int(widget.index("end-1c").split(".")[0])  # (no band on the empty line after the text)
             for n in range(2, last + 1, 2):
                 widget.tag_add("stripe", f"{n}.0", f"{n}.0 lineend+1c")
     widget.restyle = restyle
@@ -273,6 +274,14 @@ def help_label(parent, text, more="", padx=6):
     return lbl
 
 
+def notice_bar(parent, kind):
+    """A bar for something to act on, built like help_label(): a coloured edge says what kind, the text stays dark."""
+    back, edge = {"warn": (look.WARN_BG, look.WARN_DOT), "bad": (look.BAD_BG, look.BAD)}[kind]
+    bar = tk.Frame(parent, bg=back, highlightthickness=1, highlightbackground=look.BORDER)
+    tk.Frame(bar, bg=edge, width=4).pack(side="left", fill="y")
+    return bar
+
+
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 SEVERITY_LABELS = {"high": "high (CAT I)", "medium": "medium (CAT II)", "low": "low (CAT III)"}
 
@@ -411,8 +420,10 @@ def fit_columns(tree, design):
             rest = sum(w for low, w in zip(least, sizes) if not low)
             if over and rest > over:
                 sizes = [max(low, w) if low else w * (rest - over) / rest for low, w in zip(least, sizes)]
+            sizes = [max(30, int(w)) for w in sizes]
+            sizes[-1] += max(0, width - sum(sizes))  # what rounding left over: no white gap at the right edge
             for (cid, _, _), w in zip(design, sizes):
-                tree.column(cid, width=max(30, int(w)), stretch=False)
+                tree.column(cid, width=w, stretch=False)
 
     def later(_=None):
         if state["job"] is None:
@@ -1913,7 +1924,7 @@ class QuickStart(Window):
         t.configure(state="disabled")
         close = ttk.Button(self, text="Close", command=self.destroy, style="Accent.TButton")
         close.pack()
-        pin_bottom(close, fill="none", pady=8)
+        pin_bottom(close, fill="none", anchor="e", padx=8, pady=8)
         size_window(self, 980, 700, parent)
 
 
@@ -1929,7 +1940,7 @@ class ImportReport(Window):
         text_set(t, text, readonly=True)
         close = ttk.Button(self, text="Close", command=self.destroy)
         close.pack()
-        pin_bottom(close, fill="none", pady=(0, 8))
+        pin_bottom(close, fill="none", anchor="e", padx=8, pady=(0, 8))
         size_window(self, 900, 500, parent.winfo_toplevel())
 
 
@@ -2149,11 +2160,12 @@ class QueueTab(ttk.Frame):
         right = ttk.Frame(paned)
         paned.add(right, weight=2)
         PaneKeeper(paned, [0.6])
-        ttk.Label(right, text="STIG check and fix text", font=STRONG).pack(anchor="w")
+        ttk.Label(right, text="STIG check and fix text", font=SUBTITLE).pack(anchor="w")
         self.details = ScrolledText(right, height=16, width=50, wrap="word", font=UI_FONT)
         self.details.pack(fill="both", expand=True)
+        stig_tags(self.details)
         # the rule list and its buttons are pinned to the bottom; a short window shrinks the check text instead
-        rules_label = ttk.Label(right, text="Rules for this check", font=STRONG)
+        rules_label = ttk.Label(right, text="Rules for this check", font=SUBTITLE)
         rules_label.pack(side="bottom", anchor="w", pady=(8, 0), before=self.details)
         rf, self.rule_tree = make_tree(right, [("id", "Rule", 75), ("name", "Name", 150),
                                                ("state", "State", 60), ("ver", "Rev", 40),
@@ -2303,9 +2315,9 @@ class QueueTab(ttk.Frame):
                          "checks, then click a check. Its STIG check and fix text appear here, and its rules "
                          "below.", readonly=True)
             return
-        text_set(self.details, f"{self.app.stig_label(stig_id)}\n"
-                               f"{c['vuln_id']}  {c['rule_ver']}  [{c['severity']}]\n{c['title']}\n\n"
-                               f"CHECK:\n{c['check']}\n\nFIX:\n{c['fix']}", readonly=True)
+        text_set(self.details, "")
+        stig_body(self.details, c, self.app.stig_label(stig_id) + "\n")
+        self.details.configure(state="disabled")
         for r in assess.rules_for_control(self.app.rules_db, stig_id, c["vuln_id"], include_retired=True):
             lock = store.lock_holder("rule", r["id"])
             self.rule_tree.insert("", "end", iid=r["id"],
@@ -2660,6 +2672,33 @@ PROMPT_RE = re.compile(r"^\s*\S*[#>]\s*")
 CLI_LINE = re.compile(r"^(\s*\S*[#>]\s*\S|\s*(show|sh)\s+\S|\s+\S"  # prompt, show command, indented
                       r"|[a-z!<.\u2026].*[^.:\s]\s*$|[!.\u2026]+\s*$)")       # config example: starts lower-case, no full stop
 FINDING_RE = re.compile(r"[^.\n]*\bthis is (not )?a finding\b[^.\n]*\.?", re.I)
+
+
+def stig_tags(t):
+    """The styles that stig_body() writes with."""
+    t.tag_configure("title", font=SUBTITLE, spacing3=4)
+    t.tag_configure("meta", foreground=MUTED)
+    t.tag_configure("head", font=STRONG, foreground=HEADING, spacing1=10, spacing3=4)
+    t.tag_configure("cli", font=MONO, background=HEAD_BG, lmargin1=12, lmargin2=12)
+    t.tag_configure("finding", background=FINDING_BG, font=STRONG)
+
+
+def stig_body(t, c, meta=""):
+    """Write a check of a STIG into a text box: commands in grey, the sentence that says what a finding is marked."""
+    t.insert("end", c["title"] + "\n", "title")
+    t.insert("end", f"{c['vuln_id']}   {c['rule_ver']}   severity: {c['severity']}\n{meta}", "meta")
+    for name, body in (("CHECK", c["check"]), ("FIX", c["fix"])):
+        t.insert("end", f"{name}\n", "head")
+        for line in (body or "").replace("\r\n", "\n").strip("\n").split("\n"):
+            if CLI_LINE.match(line):
+                t.insert("end", line + "\n", "cli")
+                continue
+            pos = 0
+            for m in FINDING_RE.finditer(line):
+                t.insert("end", line[pos:m.start()])
+                t.insert("end", m.group(0), "finding")
+                pos = m.end()
+            t.insert("end", line[pos:] + "\n")
 
 
 class TryRulesWindow(Window):
@@ -3211,7 +3250,7 @@ class RuleEditor(Window):
         old_rel, old = store.find_control_version(
             self.stig_id, self.control["vuln_id"],
             store.rule_check_hash(self.original, self.stig_id, self.control["vuln_id"]))
-        self.banner = tk.Frame(parent, bg=BAD_BG)
+        self.banner = notice_bar(parent, "bad")
         self.banner.pack(fill="x", pady=(4, 0))
         buttons = tk.Frame(self.banner, bg=BAD_BG)
         buttons.pack(side="right")
@@ -3272,28 +3311,11 @@ class RuleEditor(Window):
             side="bottom", fill="x", pady=(4, 0))
         t = ScrolledText(f, wrap="word", font=UI_FONT, padx=8, pady=6, width=40)
         t.pack(fill="both", expand=True, pady=(4, 0))
-        t.tag_configure("title", font=SUBTITLE, spacing3=4)
-        t.tag_configure("meta", foreground=MUTED)
-        t.tag_configure("head", font=STRONG, foreground=HEADING, spacing1=10, spacing3=4)
-        t.tag_configure("cli", font=MONO, background=HEAD_BG, lmargin1=12, lmargin2=12)
-        t.tag_configure("finding", background=FINDING_BG, font=STRONG)
+        stig_tags(t)
         t.tag_configure("hit", background=FOUND_BG)
         t.tag_raise("sel")  # selected text shows on coloured lines too
         c = self.control
-        t.insert("end", c["title"] + "\n", "title")
-        t.insert("end", f"{c['vuln_id']}   {c['rule_ver']}   severity: {c['severity']}\n", "meta")
-        for name, body in (("CHECK", c["check"]), ("FIX", c["fix"])):
-            t.insert("end", f"\n{name}\n", "head")
-            for line in (body or "").replace("\r\n", "\n").split("\n"):
-                if CLI_LINE.match(line):
-                    t.insert("end", line + "\n", "cli")
-                    continue
-                pos = 0
-                for m in FINDING_RE.finditer(line):
-                    t.insert("end", line[pos:m.start()])
-                    t.insert("end", m.group(0), "finding")
-                    pos = m.end()
-                t.insert("end", line[pos:] + "\n")
+        stig_body(t, c)
         t.configure(state="disabled")
         t.bind("<Button-3>", self.stig_menu)
         self.stig_text, self._hit = t, -1
@@ -4185,11 +4207,13 @@ class AiHandoffDialog(Window):
         self.editor, self.answer = editor, None
         self.title(f"Ask an AI - {editor.control['vuln_id']} {editor.control['rule_ver']}")
         self.transient(editor)
-        tk.Label(self, bg=WARN_BG, fg=WARN, anchor="w", justify="left", padx=8, pady=4, wraplength=int(1050 * text_scale(self)),
+        bar = notice_bar(self, "warn")
+        bar.pack(fill="x", padx=8, pady=(8, 0))
+        fit_text(tk.Label(bar, bg=WARN_BG, fg=INK, anchor="w", padx=8, pady=5,
                  text="Nothing is sent from this tool: it copies a prompt, you paste it into an AI your "
                       "organisation approves. Passwords, keys and SNMP communities are masked, but hostnames, "
                       "IP addresses and descriptions are not - check the prompt (Preview) before sending it, and "
-                      "use made-up examples if the output is sensitive.").pack(fill="x", padx=8, pady=(8, 0))
+                      "use made-up examples if the output is sensitive."), pad=20).pack(side="left", fill="x", expand=True)
 
         # grids: in a short window only the rows with a weight (the text boxes) shrink, never the buttons
         scroll = ScrollFrame(self)
@@ -5272,9 +5296,9 @@ class AddDevicesDialog(Window):
         f.columnconfigure(0, weight=3)
         f.columnconfigure(1, weight=2)
         f.rowconfigure(2, weight=1)
-        ttk.Label(f, text="Pick from devices the tool already knows", font=STRONG).grid(
+        ttk.Label(f, text="Pick from devices the tool already knows", font=SUBTITLE).grid(
             row=0, column=0, sticky="w")
-        ttk.Label(f, text="...or paste hostnames", font=STRONG).grid(row=0, column=1, sticky="w",
+        ttk.Label(f, text="...or paste hostnames", font=SUBTITLE).grid(row=0, column=1, sticky="w",
                                                                                         padx=(12, 0))
         bar = ttk.Frame(f)
         bar.grid(row=1, column=0, sticky="we", pady=4)
@@ -5371,7 +5395,7 @@ class GroupDialog(Window):
         scroll.pack(fill="both", expand=True)
         f = ttk.Frame(scroll.inner, padding=10)
         f.pack(fill="both", expand=True)
-        step = lambda n, text: ttk.Label(f, text=f"Step {n}.  {text}", font=STRONG).pack(
+        step = lambda n, text: ttk.Label(f, text=f"Step {n}.  {text}", font=SUBTITLE).pack(
             anchor="w", pady=(10, 2))
 
         step(1, "Name the group")
@@ -5396,10 +5420,11 @@ class GroupDialog(Window):
         fit_text(ttk.Label(f, text=f"The team writes {checklist.FORMAT_LABELS[team]} files (Team settings menu). A STIG with no "
                                    "file in that format is marked ! - import that file on the Checklists page.",
                            foreground=MUTED)).pack(fill="x")
-        sf, self.stig_tree = make_tree(f, [("use", "Use", 45), ("stig", "STIG", 330), ("rel", "Release", 160),
-                                           ("fmt", "Imported as", 230), ("auto", "Automated", 110)], height=3 if low else 6)
+        sf, self.stig_tree = make_tree(f, [("stig", "STIG", 330), ("rel", "Release", 160),
+                                           ("fmt", "Imported as", 230), ("auto", "Automated", 110)], height=3 if low else 6,
+                                       tree_column=("Use", 62))
+        self.stig_tree.configure(style="Marked.Treeview")
         sf.pack(fill="x")
-        color_tags(self.stig_tree, {"missing": "warn"})
         self.stig_tree.tag_configure("missing", foreground=WARN)
         self.stig_tree.bind("<ButtonRelease-1>", lambda e: self.toggle_stig(self.stig_tree.identify_row(e.y)))
         self.stig_tree.bind("<space>", lambda e: self.toggle_stig(self.stig_tree.focus()))
@@ -5472,12 +5497,13 @@ class GroupDialog(Window):
                 fmt = self.app.formats_text(s)
                 if team not in stig["formats"]:
                     fmt += f"  - no {FORMAT_SHORT[team].split()[0]} file!"
-                values = ("\u2611" if on else "\u2610", stig["short"], stig["release"], fmt,
+                values = (stig["short"], stig["release"], fmt,
                           f"{active} of {len(stig['order'])}")
                 tags = ("missing",) if team not in stig["formats"] else ("on",) if on else ()
             else:
-                values, tags = ("\u2611" if on else "\u2610", s, "-", "not imported any more", "-"), ("missing",)
-            self.stig_tree.insert("", "end", iid=s, values=values, tags=tags)
+                values, tags = (s, "-", "not imported any more", "-"), ("missing",)
+            self.stig_tree.insert("", "end", iid=s, values=values, tags=tags,
+                                  image=draw_tick(self, on, "missing" in tags))
 
     def toggle_stig(self, row):
         if not row:
@@ -6331,8 +6357,8 @@ class AssessTab(ttk.Frame):
         self.import_btn.pack(side="left")
         self.run_label = ttk.Label(top, text="", foreground=INK)
         fit_text(self.run_label).pack(side="left", fill="x", expand=True, padx=10)
-        self.stale_bar = tk.Frame(self, bg=WARN_BG, highlightthickness=1, highlightbackground=BORDER)
-        self.stale_label = fit_text(tk.Label(self.stale_bar, text="", bg=WARN_BG, fg=WARN, anchor="w"))
+        self.stale_bar = notice_bar(self, "warn")
+        self.stale_label = fit_text(tk.Label(self.stale_bar, text="", bg=WARN_BG, fg=INK, anchor="w"))
         ttk.Button(self.stale_bar, text="Re-run now", style="Accent.TButton",
                    command=self.reevaluate).pack(side="right", padx=6, pady=4)
         self.stale_label.pack(side="left", fill="x", expand=True, padx=8, pady=4)
@@ -6400,9 +6426,11 @@ class AssessTab(ttk.Frame):
             b.tip = f"List only: {text}. The Show box has more choices."
             self.chip[text] = self.chips.add(b)
         self.chips.show([])
-        self.manual_note = fit_text(tk.Label(rev, text="", bg=INFO_BG, fg=INK, anchor="w", padx=8, pady=3),
+        self.manual_note = fit_text(tk.Label(rev, text="", bg=INFO_BG, fg=INK, anchor="w", padx=8, pady=3, highlightthickness=1,
+                                             highlightbackground=BORDER),
                                     pad=28)
-        self.failed_note = fit_text(tk.Label(rev, text="", bg=BAD_BG, fg=INK, anchor="w", padx=8, pady=3),
+        self.failed_note = fit_text(tk.Label(rev, text="", bg=BAD_BG, fg=INK, anchor="w", padx=8, pady=3, highlightthickness=1,
+                                             highlightbackground=BORDER),
                                     pad=28)
 
         self.review_split = inner = ttk.PanedWindow(rev, orient="horizontal")
@@ -6421,8 +6449,13 @@ class AssessTab(ttk.Frame):
         PaneKeeper(inner, [0.6])
         act = ttk.Frame(side)  # packed first at the bottom: a short window shrinks the details, never these
         act.pack(side="bottom", fill="x", pady=4)
-        self.detail = ScrolledText(side, height=14, wrap="word", font=MONO)
+        self.detail = ScrolledText(side, height=14, wrap="word", font=UI_FONT)
         self.detail.pack(fill="both", expand=True)
+        self.detail.tag_configure("act", font=STRONG, foreground=WARN)
+        self.detail.tag_configure("title", font=STRONG)
+        self.detail.tag_configure("meta", foreground=MUTED)
+        self.detail.tag_configure("head", font=STRONG, foreground=HEADING)
+        self.detail.tag_configure("cli", font=MONO)
         ttk.Label(act, text="Final result:").grid(row=0, column=0, sticky="w")
         self.final_var = tk.StringVar()
         self.final_box = ttk.Combobox(act, textvariable=self.final_var, state="readonly", width=30)
@@ -6956,7 +6989,7 @@ class AssessTab(ttk.Frame):
                  "them.", ""] + [f"{c['vuln_id']}  {assess.result_label(c)}  {c['title']}" for c in sel]), readonly=True)
             return
         c = sel[0]
-        lines = []
+        lines, head = [], None
         why = assess.review_reasons(c)
         if why:
             lines += ["CONFIRM THIS RESULT AGAIN: " + " ".join(why), "Check it, then click Apply.", ""]
@@ -6972,6 +7005,7 @@ class AssessTab(ttk.Frame):
         if empty:
             lines += [f"NOTHING WAS CHECKED ON: {', '.join(empty[:8])}{'...' if len(empty) > 8 else ''}. The rule found no "
                       "section or port to look at, and it says that this counts as a pass.", ""]
+        title = "\n".join(lines + [""]).count("\n") + 1  # its line in the box (a comment can have several)
         lines += [f"{c['vuln_id']}  {c['title']}", f"({c['family']}, {c['rule_ver']}, severity {c['severity']})", ""]
         if c["rule_id"]:
             failing = [(h, r) for h, r in c["per_device"].items() if r["status"] in ("open", "not_reviewed")]
@@ -6981,14 +7015,27 @@ class AssessTab(ttk.Frame):
                 lines.append(f"... and {len(failing) - 5} more device(s), below")
             field = assess.FIELD_LABELS[self.app.settings["text_placement"].get(c["final"] or "", "comments")]
             prefix = assess.outcome_prefix(c)
-            lines += ["", f"---- Written to the checklist ({field}):", ""] + ([prefix, ""] if prefix else []) + [c["details"]]
+            lines += ["", f"Written to the checklist ({field}):"]
+            head = "\n".join(lines).count("\n") + 1
+            lines += ([prefix, ""] if prefix else []) + [c["details"]]
         else:
             lines.append("There is no rule for this check in this group, so the tool did not check it. The checklist keeps "
                          f"its current value ({STATUS_LABELS.get(c.get('template_status'), '?')}) unless you set a final "
                          "result here.")
-        lines += ["", "----", "Open = failed the check. Not a Finding = passed. Not Applicable = does not apply to these "
+        foot = "\n".join(lines).count("\n") + 2
+        lines += ["", "Open = failed the check. Not a Finding = passed. Not Applicable = does not apply to these "
                   "devices. Not Reviewed = could not be checked."]
         text_set(self.detail, "\n".join(lines), readonly=True)
+        for n, line in enumerate("\n".join(lines).split("\n")[:title - 1], 1):
+            if line.split(":")[0] in ("CONFIRM THIS RESULT AGAIN", "NEEDS YOUR DECISION", "EXPECTED FINDING",
+                                      "NOTHING WAS CHECKED ON"):
+                self.detail.tag_add("act", f"{n}.0", f"{n}.{len(line.split(':')[0])}")
+        self.detail.tag_add("title", f"{title}.0", f"{title}.end")
+        self.detail.tag_add("meta", f"{title + 1}.0", f"{title + 1}.end")
+        self.detail.tag_add("meta", f"{foot}.0", "end")
+        if head:
+            self.detail.tag_add("head", f"{head}.0", f"{head}.end")
+            self.detail.tag_add("cli", f"{head + 1}.0", f"{foot}.0")
         self.loaded = (assess.label(c["final"]), (c.get("reviewer_comment") or "").strip(), c["recommended"])
         final, comment, recommended = self.pending.get(self.shown, (None, self.loaded[1], c["recommended"]))
         # A result picked for another recommendation than the one shown now is not kept, the comment is

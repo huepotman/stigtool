@@ -39,6 +39,19 @@ class Hurry(base.GuiCase):
         rule = tab.results()["controls"][key]["rule_id"]
         self.assertEqual(opened.call_args[0][3]["id"], rule)
 
+    def test_the_parts_of_a_result_stand_out(self):
+        app, tab = self.ready()
+        key = tab.selected_keys()[0]
+        self.decide(tab, key, "FIRST LINE: LOUD\nsecond line")
+        tab.res_tree.selection_set(key)
+        app.update()
+        d, c = tab.detail, self.app.run["results"]["LAB"]["controls"][key]
+        part = lambda tag: d.get(*d.tag_ranges(tag)[:2]) if d.tag_ranges(tag) else ""
+        self.assertEqual(part("title"), f"{c['vuln_id']}  {c['title']}")
+        self.assertTrue(part("head").startswith("Written to the checklist"))
+        self.assertIn(c["details"].strip().splitlines()[0], part("cli"))
+        self.assertEqual(part("act"), "")  # a comment in capitals is no warning
+
     def test_the_last_apply_can_be_undone(self):
         app, tab = self.ready()
         key = tab.selected_keys()[0]
