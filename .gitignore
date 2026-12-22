@@ -9,3 +9,4 @@ shared_data_path.txt
 __pycache__/
 *.pyc
 github_upload/
+update_check.txt

@@ -44,6 +44,23 @@ Working at the same time is safe:
 - Press **F5** (or switch tabs) to see teammates' changes. The bottom bar shows where the shared data is and who
   you are signed in as.
 
+## Updating the tool
+
+Your rules, groups, checklists and runs are in the `data` folder. An update never replaces that folder, and there is
+nothing to import: the new version opens the same data.
+
+1. Have everyone close the tool. Make a copy of the `data` folder (on the share, or next to `main.py`).
+2. Unpack the new version in a **new** folder. Check your data with it; this only reads:
+   `python check_update.py "\\server\share\stigtool"` (the folder that holds `data`). It lists every saved test and
+   every result of the newest run that would come out differently, and why.
+3. In your install, delete the folders `src` and `rules` and the file `main.py`, and copy the new ones in, with
+   `check_update.py`. **Keep** `data`, `input`, `output` and `shared_data_path.txt`. Do this on every PC that has its own
+   copy of the tool: everyone must use the same version.
+4. Start the tool, open a rule you know, then copy a **new collection script** and use that from now on.
+
+To go back, put the old `src`, `rules` and `main.py` back, and the copy of `data` if needed. Do not use *Import rules*
+for an update: that is for bringing rules in from another site.
+
 ## The two modes
 
 The switch at the top picks what you see. Each person's choice is remembered on their own PC.
