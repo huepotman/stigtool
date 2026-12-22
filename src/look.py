@@ -470,7 +470,7 @@ def apply_theme(root):
         root.option_add(f"*{kind}.background", FIELD if kind in ("Text", "Listbox", "Menu") else BG)
         if kind not in ("Frame", "Toplevel", "Canvas"):
             root.option_add(f"*{kind}.foreground", INK)
-    for opt, value in (("*Text.relief", "flat"), ("*Text.borderWidth", 0), ("*Text.highlightThickness", 1),
+    for opt, value in (("*Text.relief", "flat"), ("*Text.borderWidth", 0), ("*Text.highlightThickness", line_width(root)),
                        ("*Text.highlightBackground", EDGE), ("*Text.highlightColor", ACCENT), ("*Text.insertBackground", INK),
                        ("*Text.selectBackground", PICKED), ("*Text.inactiveSelectBackground", CHOSEN),
                        ("*Text.selectForeground", INK),
@@ -502,11 +502,16 @@ def dark_title(window):
         pass  # not Windows, or an old one
 
 
+def line_width(widget):
+    """The line around lists and text boxes: 1 pixel at 100 %, 2 at 150 % and 200 %, so the blue one can be seen."""
+    return max(1, round(float(widget.tk.call("tk", "scaling")) / (96 / 72)))
+
+
 def framed(parent, make, edge="BORDER"):
     """A frame with a thin line around it, blue while what make(frame) puts into it has the keyboard. The scrollbar goes
     inside the line too. edge: "EDGE" for something to type in. Returns (frame, widget)."""
     line = globals()[edge]
-    frame = tk.Frame(parent, background=FIELD, highlightthickness=1, highlightbackground=line, highlightcolor=ACCENT)
+    frame = tk.Frame(parent, background=FIELD, highlightthickness=line_width(parent), highlightbackground=line, highlightcolor=ACCENT)
     widget = make(frame)
     widget.bind("<FocusIn>", lambda e: frame.configure(highlightbackground=ACCENT), add="+")
     widget.bind("<FocusOut>", lambda e: frame.configure(highlightbackground=line), add="+")
@@ -537,7 +542,7 @@ class ScrolledText(tk.Text):
     """tkinter.scrolledtext with the scrollbar of this look (that one always has the old Windows one)."""
 
     def __init__(self, master=None, **kw):
-        self.frame = tk.Frame(master, background=FIELD, highlightthickness=1, highlightbackground=BORDER,
+        self.frame = tk.Frame(master, background=FIELD, highlightthickness=line_width(master), highlightbackground=BORDER,
                               highlightcolor=ACCENT)
         self.vbar = ttk.Scrollbar(self.frame, orient="vertical")
         self.vbar.pack(side="right", fill="y")

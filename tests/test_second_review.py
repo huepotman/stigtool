@@ -1,6 +1,7 @@
 """What the second usability review found: mistakes in a hurry, beginners, the keyboard, rules that check nothing."""
 import copy
 import json
+import tkinter as tk
 import unittest
 from unittest import mock
 
@@ -108,6 +109,43 @@ class Hurry(base.GuiCase):
         self.choose("Start a new run WITHOUT")
         self.feed(base.output(["LAB-1"]), "b.txt")
         self.assertFalse(app.assess.written.winfo_manager())  # that was the other run
+
+    def test_shift_and_arrows_choose_several_rows(self):
+        app = self.start()
+        frame, tree = gui.make_tree(app, [("a", "A", 50)], selectmode="extended")
+        frame.place(x=0, y=0, width=200, height=200)
+        frame.lift()
+        for i in "123":
+            tree.insert("", "end", iid=i, values=(i,))
+        tree.focus("1")
+        tree.selection_set("1")
+        tree.focus_set()
+        app.update()
+        tree.event_generate("<Shift-Down>")
+        tree.event_generate("<Shift-Down>")
+        self.assertEqual(tree.selection(), ("1", "2", "3"))
+        tree.event_generate("<Shift-Up>")
+        self.assertEqual((tree.selection(), tree.focus()), (("1", "2"), "2"))
+
+    def test_the_marked_button_of_a_box_keeps_the_keyboard(self):
+        app = self.start()
+        app.update()
+        seen = []
+
+        def look_later(box, *_):
+            box.after(400, lambda: (seen.append(box.focus_lastfor().cget("text")), box.close(False)))
+            box.wait_visibility()
+            gui.first_focus(box)
+            tk.Misc.wait_variable(box, self.gone(box))
+        self.patch(gui, "show_modal", look_later)
+        gui.DarkBox(app, "t", "question", [(True, "Yes"), (False, "No")], "question", False)
+        self.assertEqual(seen, ["No"])
+
+    @staticmethod
+    def gone(box):
+        var = tk.BooleanVar(box.master)
+        box.bind("<Destroy>", lambda e: e.widget is box and var.set(True), add="+")
+        return var
 
     def test_the_line_with_the_next_thing_goes_there(self):
         app = self.start()
