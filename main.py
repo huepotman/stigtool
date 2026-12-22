@@ -46,6 +46,7 @@ def main():
         what = getattr(getattr(sys.modules.get("store"), "paths", None), "problem", "")
         show_error("Startup failed", what or f"Could not use the data folders:\n{e}")
         return 1
+    again = {}
     try:
         import gui
 
@@ -55,7 +56,6 @@ def main():
             messagebox.showerror("Error", f"{value}\n\nDetails were written to logs/stigtool.log")
 
         logging.info("Started by %s", store.current_user())
-        again = {}
         while again is not None:  # (light <-> dark: the window opens again)
             app = gui.App(again)
             app.report_callback_exception = on_error
@@ -63,6 +63,8 @@ def main():
             again = app.again
     except Exception as e:
         logging.exception("Startup failed")
+        if again:  # the new colours did not work: next time the old ones
+            store.save_my_view({"look": again["before"]})
         show_error("Startup failed", f"{e}\n\nDetails were written to logs/stigtool.log")
         return 1
     return 0

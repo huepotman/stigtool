@@ -17,7 +17,7 @@ Inside fix commands:
                            and remove it where it must not be (e.g. trust on access ports).
   ! text                   a comment, copied into the script
 
-Fix commands are reviewed separately from the rule check (Fix commands tab): rule tests prove the check works,
+Fix commands are reviewed separately from the rule check (Fix commands page): rule tests prove the check works,
 not that the fix is right. Only reviewed fixes go into scripts. The review covers the fix AND the rule logic it
 depends on ({each failing section of condition 2} points at a condition by number), so changing either sends the
 fix back for review.
@@ -1105,7 +1105,7 @@ def generate_from_run(run, group_id, rules_db, values=None):
         reason = (EXPECTED if assess.is_expected_open(c) else f"its rule was {rule['state']} after this assessment"
                   if rule.get("state", "active") in ("deleted", "retired") else NOT_REVIEWED if fix_status(rule) != "reviewed" else
                   "the rule was changed after this assessment, so the ports found then may be the wrong ones: click "
-                  "'Re-run now' on the Assessment tab first" if rule.get("version", 1) != c.get("rule_version") else "")
+                  "'Re-run now' on the Assessment page first" if rule.get("version", 1) != c.get("rule_version") else "")
         for host, r in c["per_device"].items():
             script = scripts[host]
             if r["status"] == "not_reviewed" and reason != EXPECTED:

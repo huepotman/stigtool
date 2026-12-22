@@ -498,7 +498,7 @@ class Reviewing(GuiCase):
 
     def test_a_site_value_that_exists_is_not_emptied(self):
         store.set_site_value("NTP_1", "192.0.2.10")
-        self.patch(gui.simpledialog, "askstring", lambda *a, **k: "ntp_1")
+        self.patch(gui, "ask_text", lambda *a, **k: "ntp_1")
         self.on_dialog = lambda d: (d.new(), d.update())
         gui.SiteValuesDialog(self.app)
         self.assertEqual(store.load_settings()["site_values"]["NTP_1"], "192.0.2.10")

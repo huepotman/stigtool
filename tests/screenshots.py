@@ -52,4 +52,4 @@ class Pictures(test_gui_walk.Walk):
 
 
 if __name__ == "__main__":
-    unittest.TextTestRunner().run(Pictures())
+    sys.exit(not unittest.TextTestRunner().run(Pictures()).wasSuccessful())

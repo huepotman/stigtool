@@ -725,7 +725,7 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
         if not cat:
             all_ok = False
             notes.append(f"NOT WRITTEN: {short} - its blank {fmt_label} file was never imported. "
-                         f"Import the {fmt_label} file on the Checklists tab.")
+                         f"Import the {fmt_label} file on the Checklists page.")
             continue
         targets.setdefault(cat["id"], (cat, []))[1].append(stig_id)
 

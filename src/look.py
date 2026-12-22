@@ -25,14 +25,14 @@ COLOURS = {
     "SIDE_BG": ("#dfe3e8", "#191c20"),         # sidebar
     "HERE_BG": ("#cdd6e1", "#2c343e"),         # the page you are on, in the sidebar
     "HOVER": ("#e8f0f9", "#323840"),           # control under the mouse
-    "PRESSED": ("#d2d9e2", "#3d444d"),
+    "PRESSED": ("#d2d9e2", "#3a4149"),
     "BORDER": ("#c6ccd5", "#3d444d"),
-    "EDGE": ("#97a1ae", "#626b77"),            # the outline of a control: strong enough to see where to click
+    "EDGE": ("#7f8995", "#6f7885"),            # the outline of a control: strong enough to see where to click
     "RING": ("#6f7883", "#8b94a0"),            # the outline of a tick box
     "ACCENT": ("#0060b5", "#62b0f5"), "ACCENT_HOVER": ("#1670c0", "#7cbef8"), "ACCENT_PRESSED": ("#004a87", "#4d9fe6"),
     "ON_ACCENT": ("#ffffff", "#10202f"),       # text and marks on a strong colour
     "INK": ("#22252a", "#e4e7eb"), "MUTED": ("#50565e", "#a8b0ba"), "HEADING": ("#1b4a80", "#8fc1f5"),
-    "FAINT": ("#8a9099", "#79818c"),           # text of a control that cannot be used now
+    "FAINT": ("#767c85", "#79818c"),           # text of a control that cannot be used now
     "OFF": ("#d3d8df", "#363c44"), "OFF_INK": ("#6b727c", "#8d95a0"),  # a main button that cannot be used now
     "GOOD": ("#17691a", "#74d07a"), "BAD": ("#ab001f", "#ff9499"), "WARN": ("#7a4800", "#f0bb60"),
     "OTHER": ("#633a96", "#caa5f3"),
@@ -189,7 +189,7 @@ def draw_marker(widget, kind, gap=0):
         "now": (ACCENT, True, [(.42, .3, .62, .5), (.62, .5, .42, .7)]),          # arrow
     }[kind]
     size, fine = int(round(15 * text_scale(widget))), 4
-    pairs = [(int(colour[k:k + 2], 16), int(ON_ACCENT[k:k + 2], 16)) for k in (1, 3, 5)]
+    pairs = [(int(colour[k:k + 2], 16), int((ON_ACCENT if filled else FIELD)[k:k + 2], 16)) for k in (1, 3, 5)]
 
     def near(x, y, line):
         x1, y1, x2, y2 = line
@@ -289,8 +289,9 @@ def apply_theme(root):
     style.configure("TEntry", padding=(px(6), px(3)))
     style.configure("TCombobox", padding=(px(6), px(3)))
     style.map("TCombobox", selectbackground=[("readonly", FIELD)], selectforeground=[("disabled", FAINT), ("readonly", INK)],
-              fieldbackground=[("disabled", QUIET_BG), ("readonly", FIELD)])
-    style.map("TEntry", fieldbackground=[("disabled", QUIET_BG)])
+              fieldbackground=[("disabled", QUIET_BG), ("readonly", FIELD)], foreground=[("disabled", FAINT)])
+    # (foreground: 'clam' itself writes white in a dropdown that has the keyboard)
+    style.map("TEntry", fieldbackground=[("disabled", QUIET_BG), ("readonly", QUIET_BG)])
 
     # ticks and round choices
     def tick(on, colour, edge=None):
@@ -362,7 +363,9 @@ def apply_theme(root):
     style.configure("TLabelframe.Label", font=STRONG, foreground=INK, background=BG)
     style.configure("Sash", sashthickness=px(6), gripcount=0, lightcolor=BG, bordercolor=BG, background=BG)
     style.configure("TPanedwindow", background=BG)
-    style.configure("TSeparator", background=BORDER, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
+    pictures.append(paint(root, 4, 1, [box(0, 0, 4, 1, 0, BORDER)], BORDER))
+    style.element_create("Flat.separator", "image", pictures[-1], sticky="we")
+    style.layout("TSeparator", [("Flat.separator", {"sticky": "we"})])
     style.configure("TNotebook", background=BG, bordercolor=BORDER, lightcolor=BG, darkcolor=BG)
     style.configure("TNotebook.Tab", padding=(px(12), px(4)), background=BG, bordercolor=BG, lightcolor=BG, foreground=MUTED)
     style.map("TNotebook.Tab", background=[("selected", BG), ("active", HOVER)], foreground=[("selected", ACCENT)],
@@ -386,7 +389,7 @@ def apply_theme(root):
     stretch("Nav.button", flat, ("focus", "selected", at_keys), ("focus", shape(SIDE_BG, ACCENT, thick=2, under=SIDE_BG)),
             ("selected", chosen),
             ("active", shape(PRESSED, under=SIDE_BG)))
-    stretch("Chip.button", shape(FIELD, BORDER, 10), ("focus", shape(FIELD, ACCENT, 10, thick=2)),
+    stretch("Chip.button", shape(FIELD, BORDER, 10), ("focus", "selected", shape(NOTE_BG, ACCENT, 10, thick=2)), ("focus", shape(FIELD, ACCENT, 10, thick=2)),
             ("selected", shape(NOTE_BG, ACCENT, 10)), ("active", shape(HOVER, EDGE, 10)), radius=10)
     for name, under in (("Step.button", BG), ("Link.button", INFO_BG)):
         stretch(name, shape(under, under=under), ("focus", shape(under, ACCENT, under=under)),
@@ -409,6 +412,9 @@ def apply_theme(root):
 
     # Keyboard: Enter presses the button that has the focus; Tab leaves a text box instead of typing a tab
     root.bind_class("TButton", "<Return>", lambda e: (e.widget.invoke(), "break")[-1])
+    for kind in ("TRadiobutton", "TCheckbutton"):  # those that look like buttons too: sidebar, result chips...
+        root.bind_class(kind, "<Return>", lambda e: (e.widget.invoke(), "break")[-1]
+                        if str(e.widget.cget("style")).endswith("Toolbutton") else None)
     root.bind_class("Text", "<Tab>", lambda e: (e.widget.tk_focusNext().focus_set(), "break")[-1])
     for back in ("<Shift-Tab>", "<ISO_Left_Tab>"):
         try:
@@ -417,8 +423,8 @@ def apply_theme(root):
             pass  # a key only Linux has
 
     if LOOK == "dark":
-        for kind in {"Toplevel", root.winfo_class()}:
-            root.bind_class(kind, "<Map>", lambda e: dark_title(e.widget), add="+")
+        dark_title(root)
+        root.bind_class("Toplevel", "<Map>", lambda e: dark_title(e.widget), add="+")
 
     # classic Tk widgets (text boxes, lists, menus): flat, thin border, blue line while typing
     for kind in ("Frame", "Label", "Toplevel", "Canvas", "Text", "Listbox", "Menu"):
@@ -426,7 +432,7 @@ def apply_theme(root):
         if kind not in ("Frame", "Toplevel", "Canvas"):
             root.option_add(f"*{kind}.foreground", INK)
     for opt, value in (("*Text.relief", "flat"), ("*Text.borderWidth", 0), ("*Text.highlightThickness", 1),
-                       ("*Text.highlightBackground", BORDER), ("*Text.highlightColor", ACCENT), ("*Text.insertBackground", INK),
+                       ("*Text.highlightBackground", EDGE), ("*Text.highlightColor", ACCENT), ("*Text.insertBackground", INK),
                        ("*Text.selectBackground", PICKED), ("*Text.inactiveSelectBackground", CHOSEN),
                        ("*Text.selectForeground", INK),
                        ("*Text.insertWidth", 2), ("*Text.padX", px(5)), ("*Text.padY", px(3)), ("*Listbox.relief", "flat"), ("*Listbox.borderWidth", 0),
@@ -443,28 +449,55 @@ def dark_title(window):
     """A dark title bar, where Windows can (10 since 2020, and 11)."""
     try:
         import ctypes
-        window.update_idletasks()
-        handle = ctypes.windll.user32.GetParent(window.winfo_id())
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, 20, ctypes.byref(ctypes.c_int(1)), 4)
-    except (ImportError, AttributeError, OSError, tk.TclError):
-        pass
+        from ctypes import wintypes
+        if window.overrideredirect():
+            return  # a tooltip
+        user, dwm = ctypes.WinDLL("user32"), ctypes.WinDLL("dwmapi")  # (own copies: argtypes are set on them)
+        user.GetParent.argtypes, user.GetParent.restype = [wintypes.HWND], wintypes.HWND
+        dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        handle, on = user.GetParent(window.winfo_id()), ctypes.c_int(1)
+        for number in (20, 19):  # 19: before Windows 10 2004
+            if dwm.DwmSetWindowAttribute(handle, number, ctypes.byref(on), 4) == 0:
+                break
+    except (ImportError, AttributeError, OSError, ValueError, tk.TclError):
+        pass  # not Windows, or an old one
 
 
-def framed(parent, make):
+def framed(parent, make, edge="BORDER"):
     """A frame with a thin line around it, blue while what make(frame) puts into it has the keyboard. The scrollbar goes
-    inside the line too. Returns (frame, widget)."""
-    frame = tk.Frame(parent, background=FIELD, highlightthickness=1, highlightbackground=BORDER)
+    inside the line too. edge: "EDGE" for something to type in. Returns (frame, widget)."""
+    line = globals()[edge]
+    frame = tk.Frame(parent, background=FIELD, highlightthickness=1, highlightbackground=line, highlightcolor=ACCENT)
     widget = make(frame)
     widget.bind("<FocusIn>", lambda e: frame.configure(highlightbackground=ACCENT), add="+")
-    widget.bind("<FocusOut>", lambda e: frame.configure(highlightbackground=BORDER), add="+")
+    widget.bind("<FocusOut>", lambda e: frame.configure(highlightbackground=line), add="+")
     return frame, widget
+
+
+def list_scrollbar(frame, tree):
+    """The scrollbar of a list in a framed(): it starts under the headings, whose grey band goes on above it."""
+    bar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=bar.set)
+    bar.pack(side="right", fill="y")
+    band = tk.Frame(frame, background=QUIET_BG)
+
+    def under_headings(event):
+        if event.height > 60 and not band.winfo_manager():
+            tree.after_idle(cover)
+
+    def cover():
+        high = next((y for y in range(8, 100) if tree.identify_region(20, y) != "heading"), 0)
+        band.place(relx=1, y=0, anchor="ne", width=bar.winfo_reqwidth(), height=high)
+        bar.pack_configure(pady=(high, 0))
+    tree.bind("<Configure>", under_headings, add="+")
 
 
 class ScrolledText(tk.Text):
     """tkinter.scrolledtext with the scrollbar of this look (that one always has the old Windows one)."""
 
     def __init__(self, master=None, **kw):
-        self.frame = tk.Frame(master, background=FIELD, highlightthickness=1, highlightbackground=BORDER)
+        self.frame = tk.Frame(master, background=FIELD, highlightthickness=1, highlightbackground=BORDER,
+                              highlightcolor=ACCENT)
         self.vbar = ttk.Scrollbar(self.frame, orient="vertical")
         self.vbar.pack(side="right", fill="y")
         super().__init__(self.frame, yscrollcommand=self.vbar.set, **{"highlightthickness": 0, **kw})

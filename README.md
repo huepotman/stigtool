@@ -43,7 +43,7 @@ Working at the same time is safe:
   versions from before December 2026 do not know the separate decisions file.
 - A damaged shared file no longer stops the tool: the bottom bar names it, and the rest keeps working. Team settings
   have daily copies in `data/backups/`.
-- Press **F5** (or switch tabs) to see teammates' changes. The bottom bar shows where the shared data is and who
+- Press **F5** (or change pages) to see teammates' changes. The bottom bar shows where the shared data is and who
   you are signed in as.
 
 ## Updating the tool
@@ -85,7 +85,7 @@ button and right-click hold the less common actions for the selected row.
 
 ## Running an assessment
 
-The **Assessment** tab is one page with four steps, top to bottom. The line at the top of the window (**Collect > Import >
+The **Assessment** page is one page with four steps, top to bottom. The line at the top of the window (**Collect > Import >
 Review > Write**) shows where you are and what is left; click a step to go to it. **Write (changed since - write
 again)** means a result was changed after its checklist was written.
 
@@ -123,7 +123,7 @@ again)** means a result was changed after its checklist was written.
    `_REVIEW_REQUIRED`. *Assessment > Write checklist packages for ALL groups* does every group at once.
 
 To open an older run, use *File > Open previous assessment run*. If a rule or group changes after the results were
-made, a yellow **Out of date** bar appears with a **Re-run now** button; re-running keeps your review decisions.
+made, a yellow bar ("These results may be out of date") appears with a **Re-run now** button; re-running keeps your review decisions.
 A decision has to be confirmed again when the recommended result or the STIG's check text changed since it was made, or
 when a device fails that did not fail then.
 Importing a file that is not SolarWinds output is refused and leaves the current results alone.
@@ -136,7 +136,7 @@ Importing a file that is not SolarWinds output is refused and leaves the current
 2. **Device groups:** click **New group** and answer three questions: the group's name, which STIGs it gets, and
    which devices belong (hostname patterns like `*-ACCESS`, with a live preview). For devices whose names follow no
    pattern, click **Add devices...**: search and select many at once, or paste a list of hostnames (from Excel or
-   SolarWinds; IP addresses are ignored). On the tab itself, **Find** filters the device list, and **Move to group**
+   SolarWinds; IP addresses are ignored). On the page itself, **Find** filters the device list, and **Move to group**
    works on every selected device.
 3. **Rules:** STIGs are grouped under their product (e.g. *Cisco IOS XE Switch* > NDM / RTR / L2S), each with
    how many of its checks are ready (an active rule, or manual only). Click a STIG's arrow to list its checks. Search and the State / Severity
@@ -173,7 +173,7 @@ Importing a file that is not SolarWinds output is refused and leaves the current
    brackets around the number you mean: `timeout (\d+)`. A number in front of the text only counts when it is the only one
    on the line, and never when it is part of an IP address or interface name. With no such number, the check does not pass.
 
-   **Try drafts on real output** (Rules menu; the button on the Rules tab only shows while there are drafts)
+   **Try drafts on real output** (Rules menu; the button on the Rules page only shows while there are drafts)
    turns the starter drafts into tested, active rules, all in one window:
    1. **Copy collection script for the drafts**, run it in SolarWinds on a few devices of one type (ideally one
       well configured and one not) and save the output.
@@ -201,7 +201,7 @@ Importing a file that is not SolarWinds output is refused and leaves the current
 
 *Help > Quick start* shows both workflows on one page; it opens by itself the first time on each PC.
 
-**Network share:** the tool reads only files that changed since it last looked, so switching tabs stays fast when
+**Network share:** the tool reads only files that changed since it last looked, so changing pages stays fast when
 the shared data is on a server.
 
 ## Shared rules: one rule for the same check in several STIGs
@@ -231,7 +231,7 @@ What sharing does:
 - **Make separate copies instead...** creates independent DRAFT rules. Use copies only when a check needs different
   logic, because each copy then has to be fixed on its own.
 
-The **Shared** column on the Rules tab shows which rules are shared.
+The **Shared** column on the Rules page shows which rules are shared.
 
 ## Checking the checklists open in STIG Viewer
 
@@ -340,7 +340,7 @@ organisation approves. Nothing is sent from the tool.
 ## Starter drafts (a head start on the rules)
 
 *Rules > Create starter drafts* writes a DRAFT rule for every control that has no rule yet, for the Cisco
-IOS-XE Switch / Router and NX-OS STIGs. To limit it to one STIG, pick that STIG in the Rules tab's STIG filter first.
+IOS-XE Switch / Router and NX-OS STIGs. To limit it to one STIG, pick that STIG in the Rules page's STIG filter first.
 
 - They are written from each control's check text for **Catalyst 9300** (IOS-XE 17.x), **Catalyst 8300**
   (IOS-XE 17.x) and **Nexus 9336C-FX2 / 93180YC-FX3** (NX-OS 9.3/10.x). Where those platforms behave differently,
@@ -371,7 +371,7 @@ right, so fix commands are not in the rule editor. They are edited and reviewed 
 - The starter drafts come with fix commands for the Catalyst 9300 / 8300 and Nexus 9000. They start as **Not
   reviewed**.
 
-The **Hardening scripts** tab (*Run an assessment* mode) always writes **two separate scripts**, `..._LOW_IMPACT.txt`
+The **Hardening scripts** page always writes **two separate scripts**, `..._LOW_IMPACT.txt`
 and `..._IMPACTFUL.txt`, so the safe changes can go out on their own. There are two ways to build them:
 - **From the current assessment run:** one script pair per device, containing only that device's Open controls.
   Interface-level fixes are written under the exact interfaces that failed (e.g. `interface GigabitEthernet1/0/14` /
@@ -406,7 +406,7 @@ line. Scripts written to files are never wrapped.
 **Site values** (*Team settings > Site values*): long or site-specific text is written once and used by name in
 fix commands, e.g. `<DOD_BANNER>`, `<NTP_SERVER_1>`, `<AAA_GROUP>`. The banner fix is just `banner login ^C` /
 `<DOD_BANNER>` / `^C`. Hardening scripts fill the values in. The window lists every name the fix commands use and
-which ones are not set yet. The DoD banner has a built-in default. In the Fix commands tab, names that are set show
+which ones are not set yet. The DoD banner has a built-in default. In the Fix commands page, names that are set show
 green and names that are not set show yellow. Do not store passwords, keys or community strings as site values:
 anyone with the shared data can read them. Fix commands that held the full banner text are shortened to
 `<DOD_BANNER>` automatically; a reviewed fix stays reviewed.
@@ -422,7 +422,7 @@ device. The impactful script carries a maintenance-window warning. Intentional (
 
 ## Quarterly DISA updates
 
-1. Import the new release's checklist file on the Checklists tab. The import report says, per STIG, how many controls were added,
+1. Import the new release's checklist file on the Checklists page. The import report says, per STIG, how many controls were added,
    removed, or changed, and lists every active rule affected. Re-importing an identical file is skipped. Importing
    an *older* release only keeps it for history.
 2. Select the STIG and click **Compare releases**. Each changed control shows a word-by-word diff (red struck-out =

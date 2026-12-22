@@ -1,6 +1,7 @@
 """The step line, the markers in the lists and the tooltips."""
 import tkinter as tk
 import unittest
+from unittest import mock
 from tkinter import ttk
 
 import test_gui as base
@@ -143,6 +144,9 @@ class Look(base.GuiCase):
     def test_changing_the_look_goes_on_where_you_were(self):
         app = self.loaded()
         run = app.run["id"]
+        app.assess.filter_var.set("Open")
+        app.assess.reviewer.set("Test Reviewer")
+        app.assess.waiting = True
         app.go_to(app.groups)
         app.update()
         app.look_var.set("light" if look.LOOK == "dark" else "dark")
@@ -150,11 +154,41 @@ class Look(base.GuiCase):
         app.change_look()
         with self.assertRaises(tk.TclError):
             app.winfo_exists()  # closed: main.py opens the next one
+        self.assertEqual(app.again["assess"]["filter"], "Open")
         after = gui.App(app.again)
         self.addCleanup(self.stop, after)
         after.update()
         self.assertEqual((look.LOOK, gui.BG, after.cget("background")), (other, look.BG, look.BG))
         self.assertEqual((after.page.get(), after.run["id"], after.look_var.get()), ("groups", run, other))
+        self.assertEqual((after.assess.filter_var.get(), after.assess.reviewer.get(), after.assess.waiting),
+                         ("Open", "Test Reviewer", True))
+
+    def test_changing_the_look_before_anything_is_set_up(self):
+        store.use_root(self.folder / "new")
+        store.ensure_folders()
+        store.save_my_view({"quick_start_seen": True})
+        app = self.start()
+        app.look_var.set("light" if look.LOOK == "dark" else "dark")
+        app.change_look()
+        after = gui.App(app.again)
+        self.addCleanup(self.stop, after)
+        after.update()
+        self.assertEqual(after.page.get(), app.again["page"])
+
+    def test_the_look_stays_when_the_shared_folder_is_gone(self):
+        app = self.loaded()
+        before = look.LOOK
+        app.look_var.set("light" if before == "dark" else "dark")
+        with mock.patch.object(store.paths, "data", store.paths.data / "gone"):
+            app.change_look()
+        self.assertTrue(app.winfo_exists())
+        self.assertEqual((self.said[-1][0], app.look_var.get(), app.again), ("showerror", before, None))
+
+    def test_a_damaged_view_file_does_not_stop_the_tool(self):
+        path = store.paths.logs / "my_view.json"
+        for text in ("[]", "null", '{"wrote": null, "look": 7}', '{"wrote": [[1]]}', "{"):
+            path.write_text(text, encoding="utf-8")
+            self.stop(self.start())
 
     def test_the_look_stays_when_the_user_keeps_unsaved_work(self):
         app = self.loaded()
@@ -168,6 +202,61 @@ class Look(base.GuiCase):
         self.assertTrue(app.winfo_exists())
         self.assertIn("not applied", self.said[-1][2])
         self.assertEqual((app.look_var.get(), app.again, store.load_my_view()["look"]), (before, None, before))
+
+    def test_what_is_chosen_or_marked_can_be_read(self):
+        app = self.start()
+        style = ttk.Style(app)
+        for state in ((), ("readonly",), ("readonly", "focus"), ("focus",)):
+            for kind in ("TCombobox", "TEntry"):
+                self.assertEqual(style.lookup(kind, "foreground", state), look.INK, (kind, state))
+        for box in (gui.diff_text_widget(app), app.fixes.fix_low):  # selected text on lines with a colour of their own
+            self.assertEqual(box.tag_names()[-1], "sel")
+
+    def test_the_keyboard_opens_the_menus(self):
+        app = self.start()
+        buttons = app.menu_bar.winfo_children()
+        self.assertEqual([b.cget("text") for b in buttons], ["File", "Assessment", "Rules", "Team settings", "View", "Help"])
+        for b in buttons:
+            self.assertTrue(b.bind("<Down>") and b.bind("<Return>") and app.bind(f"<Alt-{b.cget('text')[0].lower()}>"))
+
+    def test_asking_for_a_line_of_text(self):
+        app = self.start()
+
+        def answer(dialog):
+            box = next(w for w in dialog.winfo_children() if isinstance(w, ttk.Entry))
+            box.insert(0, "good config")
+            dialog.event_generate("<Return>")
+        self.on_dialog = answer
+        self.assertEqual(gui.ask_text(app, "Save test", "Name this test:"), "good config")
+        self.on_dialog = lambda d: d.event_generate("<Escape>")
+        self.assertIsNone(gui.ask_text(app, "Save test", "Name this test:"))
+
+    def test_the_chip_and_the_list_agree_after_a_decision_on_a_check_without_a_rule(self):
+        app = self.loaded()
+        tab = app.assess
+        tab.chip["Not automated (no rule)"].invoke()
+        app.update()
+        tab.final_var.set("Not a Finding")
+        tab.comment.insert("1.0", "checked by hand")
+        tab.apply()
+        app.update()
+        self.assertEqual(int(tab.chip["Not automated (no rule)"].cget("text").split()[-1]), 68)
+        self.assertEqual(len(tab.res_tree.get_children()), 68)
+
+    def test_a_narrow_list_keeps_the_vuln_id_whole(self):
+        app = self.loaded()
+        app.geometry("800x560")
+        app.update()
+        tree = app.assess.res_tree
+        cid = next(c for c in tree["columns"] if tree.heading(c, "text") == "Vuln ID")
+        self.assertEqual(tree.column(cid, "width"), next(w for c, w, _ in tree.design if c == cid))
+
+    def test_chips_left_out_are_not_reached_with_the_arrow_keys(self):
+        app = self.loaded()
+        app.geometry("800x560")
+        app.update()
+        for b in app.assess.chip.values():
+            self.assertEqual(b.instate(["disabled"]), not b.winfo_manager())
 
     def test_every_tooltip_belongs_to_a_button(self):
         with open(gui.__file__, encoding="utf-8") as f:

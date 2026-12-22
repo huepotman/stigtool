@@ -4,7 +4,7 @@ may raise an error, leave the program blocked, or lose the main window."""
 import json
 import tkinter as tk
 import unittest
-from tkinter import filedialog, simpledialog, ttk
+from tkinter import filedialog, ttk
 from unittest import mock
 
 from test_gui import NDM, RTR, GuiCase, condition, gui, output, store
@@ -42,7 +42,7 @@ class Walk(GuiCase):
         self.depth = 0
         self.saved = self.folder / "picked.json"
         self.patch(gui, "open_folder", lambda path: None)
-        self.patch(simpledialog, "askstring", lambda *a, **k: self.typed)
+        self.patch(gui, "ask_text", lambda *a, **k: self.typed)
         self.patch(filedialog, "askopenfilename", lambda **k: self.file)
         self.patch(filedialog, "askopenfilenames", lambda **k: [self.file] if self.file else [])
         self.patch(filedialog, "asksaveasfilename", lambda **k: str(self.saved) if self.file else "")

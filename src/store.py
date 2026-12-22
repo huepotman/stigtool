@@ -148,7 +148,8 @@ def current_host():
 def load_my_view():
     """This PC's own screen preferences (e.g. which mode the tool opens in). Never shared."""
     try:
-        return load_json(paths.logs / "my_view.json", {})
+        view = load_json(paths.logs / "my_view.json", {})
+        return view if isinstance(view, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -899,7 +900,7 @@ def import_template(src, rules_db=None):
         old = before.get(stig["stig_id"])
         new_key = checklist.release_key(stig.get("version"), stig.get("release_info"))
         if not old:
-            report.append(f"{head}\n   NEW STIG: {len(stig['controls'])} checks added to the Rules tab.")
+            report.append(f"{head}\n   NEW STIG: {len(stig['controls'])} checks added to the Rules page.")
             continue
         old_key = checklist.release_key(old.get("version"), old.get("release_info"))
         if new_key < old_key:
@@ -933,7 +934,7 @@ def import_template(src, rules_db=None):
                                 f"Manual-only flag and group choices moved over"
                                 + ("" if o["check_hash"] == n["check_hash"] else " - check text changed, review it")
                                 + "." for o, n in moves)
-                      + "\n   Use 'Compare releases' on the Checklists tab to see the changes.")
+                      + "\n   Use 'Compare releases' on the Checklists page to see the changes.")
     save_json(paths.templates / f"{tid}.json", catalog)
     fmt = load_settings()["output_format"]
     if parsed["format"] != fmt:
