@@ -17,23 +17,56 @@ UI_FONT, STRONG = ("Segoe UI", 10), ("Segoe UI Semibold", 10)
 SUBTITLE, TITLE = ("Segoe UI Semibold", 11), ("Segoe UI Semibold", 13)
 MONO = ("Consolas", 10)
 PAGE = ("Segoe UI Semibold", 15)
-ACCENT, ACCENT_HOVER, ACCENT_PRESSED = "#0067c0", "#1975c5", "#004e8c"
-INK, MUTED, HEADING = "#1f1f1f", "#5a5f66", "#1b4f8a"  # text, less important text, headings
-GOOD, BAD, WARN, OTHER = "#1b7a1b", "#b00020", "#8a5200", "#6b3fa0"
-GOOD_BG, BAD_BG, WARN_BG = "#e3f4e1", "#fde3e5", "#fff4ce"
-NOTE_BG, INFO_BG, QUIET_BG = "#d6e6fa", "#eaf3fc", "#f3f4f6"
-GROUP_BG, SUBGROUP_BG, STRIPE, BORDER = "#eef2f7", "#f6f8fb", "#f8f9fb", "#d3d8df"
-BG, SIDE_BG, HOVER, PRESSED = "#ffffff", "#f3f4f6", "#f3f5f8", "#e4e8ee"  # page, sidebar, control under the mouse
-CHOSEN = "#d3e5f8"  # the selected row
-EDGE = "#aab2bd"  # the outline of a control: strong enough to see where to click
 
-HIGHLIGHT = {"match": "#b9f0b4", "problem": "#ffb3b3", "section": "#cfe2ff", "skipped": "#e4e4e4"}
+# name: (light, dark). use_look() makes each one a name of this module, e.g. look.INK
+COLOURS = {
+    "BG": ("#eceef1", "#1f2227"),              # the page
+    "FIELD": ("#f9fafb", "#272b31"),           # lists, text boxes, buttons
+    "SIDE_BG": ("#dfe3e8", "#191c20"),         # sidebar
+    "HERE_BG": ("#cdd6e1", "#2c343e"),         # the page you are on, in the sidebar
+    "HOVER": ("#e8f0f9", "#323840"),           # control under the mouse
+    "PRESSED": ("#d2d9e2", "#3d444d"),
+    "BORDER": ("#c6ccd5", "#3d444d"),
+    "EDGE": ("#97a1ae", "#626b77"),            # the outline of a control: strong enough to see where to click
+    "RING": ("#6f7883", "#8b94a0"),            # the outline of a tick box
+    "ACCENT": ("#0060b5", "#62b0f5"), "ACCENT_HOVER": ("#1670c0", "#7cbef8"), "ACCENT_PRESSED": ("#004a87", "#4d9fe6"),
+    "ON_ACCENT": ("#ffffff", "#10202f"),       # text and marks on a strong colour
+    "INK": ("#22252a", "#e4e7eb"), "MUTED": ("#50565e", "#a8b0ba"), "HEADING": ("#1b4a80", "#8fc1f5"),
+    "FAINT": ("#8a9099", "#79818c"),           # text of a control that cannot be used now
+    "OFF": ("#d3d8df", "#363c44"), "OFF_INK": ("#6b727c", "#8d95a0"),  # a main button that cannot be used now
+    "GOOD": ("#17691a", "#74d07a"), "BAD": ("#ab001f", "#ff9499"), "WARN": ("#7a4800", "#f0bb60"),
+    "OTHER": ("#633a96", "#caa5f3"),
+    "GOOD_BG": ("#d8eed7", "#1f3a25"), "BAD_BG": ("#f8dadd", "#4b272b"), "WARN_BG": ("#faebbd", "#43371c"),
+    "NOTE_BG": ("#cbdff5", "#28435f"), "INFO_BG": ("#dce8f5", "#233345"), "QUIET_BG": ("#e2e5ea", "#2b2f36"),
+    "GROUP_BG": ("#e2e8f0", "#333a43"), "SUBGROUP_BG": ("#eef1f5", "#2d3239"), "STRIPE": ("#f1f3f6", "#2b2f36"),
+    "CHOSEN": ("#c6dcf4", "#2a4562"), "PICKED": ("#b3d2f0", "#335d8a"),  # the selected row, selected text
+    "THUMB": ("#aab2bd", "#4e5661"), "THUMB_HOVER": ("#828a95", "#6b7480"), "THUMB_PRESSED": ("#656d78", "#8b94a0"),
+    "WARN_DOT": ("#ad6700", "#f0b24a"), "QUIET_DOT": ("#727983", "#8b94a0"),  # markers
+    "DEL_BG": ("#f7c3c3", "#6b3036"), "INS_BG": ("#b4e6b0", "#25532d"),       # comparing two texts
+    "FINDING_BG": ("#fbddb0", "#5a4522"), "FOUND_BG": ("#f7e962", "#6d6214"),  # words in the STIG text
+}
+# The lines of a sample that a rule looked at
+SAMPLE = {"match": ("#b4e6b0", "#25532d"), "problem": ("#f9b1b1", "#74333a"), "section": ("#c6dafa", "#2b4970"),
+          "skipped": ("#dcdee1", "#3a4048")}
+HIGHLIGHT, RESULT_COLOR = {}, {}
+LOOKS = {"light": "Light", "dark": "Dark"}
+
+
+def use_look(name):
+    """Choose the colours. They are read when a window is built, so this comes before the first one."""
+    n = 1 if name == "dark" else 0
+    globals().update({key: pair[n] for key, pair in COLOURS.items()}, LOOK="dark" if n else "light")
+    HIGHLIGHT.update({key: pair[n] for key, pair in SAMPLE.items()})
+    RESULT_COLOR.update(not_a_finding=GOOD, open=BAD, not_applicable=MUTED, not_reviewed=WARN)
+
+
+use_look("light")
+
 # The marker in front of a row (see draw_marker): a different shape for each meaning, not only a different colour
 STATUS_ROW = {"open": "bad", "not_a_finding": "good", "not_applicable": "none", "not_reviewed": "warn", "manual": "empty",
               "changed": "changed", "expected": "expected", "again": "warn"}
 STATE_ROW = {"Needs rule": "empty", "Draft": "draft", "Active": "good", "STIG changed - review": "warn",
              "Manual only": "none"}
-RESULT_COLOR = {"not_a_finding": GOOD, "open": BAD, "not_applicable": MUTED, "not_reviewed": WARN}
 
 # ---------------------------------------------------------------- pictures
 
@@ -146,17 +179,17 @@ def draw_marker(widget, kind, gap=0):
     colour, filled, strokes = {
         "good": (GOOD, True, [(.29, .52, .44, .67), (.44, .67, .72, .35)]),       # tick
         "bad": (BAD, True, [(.33, .33, .67, .67), (.67, .33, .33, .67)]),         # cross
-        "warn": ("#b86e00", True, [(.5, .25, .5, .55), (.5, .74, .5, .75)]),      # exclamation mark
-        "none": ("#7a8088", True, [(.3, .5, .7, .5)]),                            # dash
+        "warn": (WARN_DOT, True, [(.5, .25, .5, .55), (.5, .74, .5, .75)]),      # exclamation mark
+        "none": (QUIET_DOT, True, [(.3, .5, .7, .5)]),                            # dash
         "changed": (OTHER, True, [(.5, .3, .5, .7), (.3, .5, .7, .5)]),           # plus
         "expected": (BAD, False, [(.36, .36, .64, .64), (.64, .36, .36, .64)]),   # cross in a ring
         "draft": (ACCENT, False, [(.4, .5, .6, .5), (.5, .4, .5, .6)]),        # dot in a ring
-        "empty": ("#6b727b", False, []),                                          # ring
+        "empty": (RING, False, []),                                          # ring
         "blank": ("#ffffff", None, []),                                           # keeps names lined up
         "now": (ACCENT, True, [(.42, .3, .62, .5), (.62, .5, .42, .7)]),          # arrow
     }[kind]
     size, fine = int(round(15 * text_scale(widget))), 4
-    rgb = bytes(int(colour[k:k + 2], 16) for k in (1, 3, 5))
+    pairs = [(int(colour[k:k + 2], 16), int(ON_ACCENT[k:k + 2], 16)) for k in (1, 3, 5)]
 
     def near(x, y, line):
         x1, y1, x2, y2 = line
@@ -176,8 +209,8 @@ def draw_marker(widget, kind, gap=0):
                         on = any(near(x, y, line) for line in strokes)
                         shape += 1
                         mark += on if filled else not on and away <= .38
-            white = mark / shape if shape else 0
-            data += bytes(int(c + (255 - c) * white) for c in rgb) + bytes([shape * 255 // fine ** 2])
+            part = mark / shape if shape else 0
+            data += bytes(int(c + (m - c) * part) for c, m in pairs) + bytes([shape * 255 // fine ** 2])
         data += bytes(4 * gap)
 
     root.markers[kind, gap] = tk.PhotoImage(master=root, format="png", data=png_image(size + gap, size, data))
@@ -200,9 +233,9 @@ def apply_theme(root):
             pass
     tkfont.nametofont("TkHeadingFont").configure(family=STRONG[0], size=STRONG[1])
     style.configure(".", background=BG, foreground=INK, font=UI_FONT, bordercolor=BORDER, lightcolor=BG, darkcolor=BG,
-                    troughcolor=BG, focuscolor=ACCENT, selectbackground="#b9d8f5", selectforeground=INK,
-                    insertcolor=INK, fieldbackground=BG)
-    style.map(".", background=[], foreground=[("disabled", "#8a9099")])
+                    troughcolor=BG, focuscolor=ACCENT, selectbackground=PICKED, selectforeground=INK,
+                    insertcolor=INK, fieldbackground=FIELD)
+    style.map(".", background=[], foreground=[("disabled", FAINT)])
     pictures = root.pictures = []  # Tk forgets a picture nobody holds on to
 
     def shape(fill, edge=None, radius=4, thick=1, inner=None, size=(32, 20), under=BG):
@@ -222,29 +255,30 @@ def apply_theme(root):
         style.element_create(name, "image", plain, *states, border=px(radius) + 1, padding=padding, sticky=sticky)
 
     # buttons
-    stretch("Flat.button", shape(BG, EDGE), ("disabled", shape(QUIET_BG, BORDER)), ("pressed", shape(PRESSED, EDGE)),
-            ("selected", shape(NOTE_BG, ACCENT)), ("focus", shape(BG, ACCENT, thick=2)), ("active", shape(HOVER, EDGE)))
-    stretch("Accent.button", shape(ACCENT), ("disabled", shape("#dfe3e8")), ("pressed", shape(ACCENT_PRESSED)),
+    stretch("Flat.button", shape(FIELD, EDGE), ("disabled", shape(QUIET_BG, BORDER)), ("pressed", shape(PRESSED, EDGE)),
+            ("selected", shape(NOTE_BG, ACCENT)), ("focus", shape(FIELD, ACCENT, thick=2)), ("active", shape(HOVER, EDGE)))
+    stretch("Accent.button", shape(ACCENT), ("disabled", shape(OFF)), ("pressed", shape(ACCENT_PRESSED)),
             ("focus", shape(ACCENT, INK, thick=1, inner=BG)), ("active", shape(ACCENT_HOVER)))
     for name, part, pad in (("TButton", "Flat.button", (10, 4)), ("Accent.TButton", "Accent.button", (12, 4))):
         style.layout(name, [(part, {"sticky": "nswe", "children": [("Button.padding", {"sticky": "nswe", "children": [
             ("Button.label", {"sticky": "nswe"})]})]})])
         style.configure(name, padding=[px(n) for n in pad], anchor="center", width=-7)
-    style.configure("Accent.TButton", foreground="white", font=STRONG)
-    style.map("Accent.TButton", foreground=[("disabled", "#737a84")])
+    style.configure("Accent.TButton", foreground=ON_ACCENT, font=STRONG)
+    style.map("Accent.TButton", foreground=[("disabled", OFF_INK)])
 
     # dropdowns and text boxes
-    def arrow(points, colour, under=BG, size=12):
-        n = px(size)
-        pictures.append(paint(root, n, n, [line([(x * n, y * n) for x, y in points], 1.4 * k, colour)],
+    def arrow(points, colour, under=FIELD, size=12, before=0):
+        n, gap = px(size), px(before)
+        pictures.append(paint(root, n + gap, n, [line([(gap + x * n, y * n) for x, y in points], 1.4 * k, colour)],
                               under))
         return pictures[-1]
     down, right = [(.2, .37), (.5, .67), (.8, .37)], [(.37, .2), (.67, .5), (.37, .8)]
-    style.element_create("Flat.downarrow", "image", arrow(down, MUTED), ("disabled", arrow(down, BORDER)), sticky="")
-    stretch("Flat.field", shape(BG, EDGE), ("disabled", shape(QUIET_BG, BORDER)), ("focus", shape(BG, ACCENT, thick=1.5)))
+    style.element_create("Flat.downarrow", "image", arrow(down, MUTED), ("disabled", arrow(down, FAINT, QUIET_BG)), sticky="")
+    style.element_create("Flat.menuarrow", "image", arrow(down, MUTED, None, before=5), sticky="")
+    stretch("Flat.field", shape(FIELD, EDGE), ("disabled", shape(QUIET_BG, BORDER)), ("focus", shape(FIELD, ACCENT, thick=1.5)))
     style.layout("TMenubutton", [("Flat.button", {"sticky": "nswe", "children": [
         ("Menubutton.padding", {"sticky": "nswe", "children": [
-            ("Flat.downarrow", {"side": "right", "sticky": ""}),
+            ("Flat.menuarrow", {"side": "right", "sticky": ""}),
             ("Menubutton.label", {"side": "left", "expand": True, "sticky": "we"})]})]})])
     style.configure("TMenubutton", padding=(px(10), px(4)), width=-4)
     style.layout("TEntry", [("Flat.field", {"sticky": "nswe", "children": [("Entry.padding", {"sticky": "nswe", "children": [
@@ -254,15 +288,16 @@ def apply_theme(root):
             ("Flat.downarrow", {"side": "right", "sticky": ""}), ("Combobox.textarea", {"expand": True, "sticky": "nswe"})]})]})])
     style.configure("TEntry", padding=(px(6), px(3)))
     style.configure("TCombobox", padding=(px(6), px(3)))
-    style.map("TCombobox", selectbackground=[("readonly", BG)], selectforeground=[("readonly", INK)],
-              fieldbackground=[("readonly", BG)])
+    style.map("TCombobox", selectbackground=[("readonly", FIELD)], selectforeground=[("disabled", FAINT), ("readonly", INK)],
+              fieldbackground=[("disabled", QUIET_BG), ("readonly", FIELD)])
+    style.map("TEntry", fieldbackground=[("disabled", QUIET_BG)])
 
     # ticks and round choices
     def tick(on, colour, edge=None):
         n, inset = px(16), max(1, px(1))
         layers = [box(0, 0, n, n, px(3), edge or colour), box(inset, inset, n - inset, n - inset, px(2), colour)]
         if on:
-            layers.append(line([(n * .24, n * .52), (n * .43, n * .7), (n * .77, n * .32)], 1.7 * k, "#ffffff"))
+            layers.append(line([(n * .24, n * .52), (n * .43, n * .7), (n * .77, n * .32)], 1.7 * k, ON_ACCENT))
         pictures.append(paint(root, n + px(6), n, layers, BG))
         return pictures[-1]
 
@@ -270,12 +305,12 @@ def apply_theme(root):
         n, inset = px(16), max(1, px(1))
         layers = [box(0, 0, n, n, n / 2, edge or colour), box(inset, inset, n - inset, n - inset, n / 2 - inset, colour)]
         if on:
-            layers.append(box(n * .3, n * .3, n * .7, n * .7, n * .2, "#ffffff"))
+            layers.append(box(n * .3, n * .3, n * .7, n * .7, n * .2, ON_ACCENT))
         pictures.append(paint(root, n + px(6), n, layers, BG))
         return pictures[-1]
     for kind, draw in (("Checkbutton", tick), ("Radiobutton", dot)):
-        style.element_create(f"Flat.{kind}.indicator", "image", draw(False, BG, "#7a828d"),
-                             ("disabled", "selected", draw(True, "#a5adb8")), ("disabled", draw(False, QUIET_BG, BORDER)),
+        style.element_create(f"Flat.{kind}.indicator", "image", draw(False, FIELD, RING),
+                             ("disabled", "selected", draw(True, FAINT)), ("disabled", draw(False, QUIET_BG, BORDER)),
                              ("selected", draw(True, ACCENT)), ("active", draw(False, HOVER, ACCENT)), sticky="")
         style.layout(f"T{kind}", [(f"{kind}.padding", {"sticky": "nswe", "children": [
             (f"Flat.{kind}.indicator", {"side": "left", "sticky": ""}),
@@ -285,12 +320,12 @@ def apply_theme(root):
 
     # lists
     height = tkfont.nametofont("TkDefaultFont").metrics("linespace")
-    style.configure("Treeview", rowheight=height + px(10), background=BG, fieldbackground=BG, foreground=INK)
+    style.configure("Treeview", rowheight=height + px(10), background=FIELD, fieldbackground=FIELD, foreground=INK)
     # (set anew: Tk 8.6.9 of Python 3.8 ignores the colours of rows when an entry of the theme is left in)
     style.map("Treeview", background=[("selected", CHOSEN)], foreground=[("selected", INK)])
     style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])  # its border: see framed()
-    style.configure("Treeview.Heading", font=STRONG, foreground=MUTED, background=SIDE_BG, relief="flat",
-                    bordercolor=SIDE_BG, lightcolor=SIDE_BG, darkcolor=SIDE_BG, padding=(px(4), px(5)))
+    style.configure("Treeview.Heading", font=STRONG, foreground=MUTED, background=QUIET_BG, relief="flat",
+                    bordercolor=QUIET_BG, lightcolor=QUIET_BG, darkcolor=QUIET_BG, padding=(px(4), px(5)))
     style.map("Treeview.Heading", background=[("active", PRESSED)], foreground=[("active", INK)])
     nothing = tk.PhotoImage(master=root, width=px(12), height=px(12))
     pictures.append(nothing)
@@ -306,24 +341,28 @@ def apply_theme(root):
 
     # slim scrollbars, gone while everything fits
     for way, size in (("Vertical", (12, 40)), ("Horizontal", (40, 12))):
-        def thumb(colour):
+        def thumb(colour, under):
             w, h = px(size[0]), px(size[1])
-            pictures.append(paint(root, w, h, [box(px(3), px(3), w - px(3), h - px(3), px(3), colour)], BG))
+            pictures.append(paint(root, w, h, [box(px(3), px(3), w - px(3), h - px(3), px(3), colour)], under))
             return pictures[-1]
         blank = tk.PhotoImage(master=root, width=px(size[0]), height=px(size[1]))
         pictures.append(blank)
-        style.element_create(f"Flat.{way}.Scrollbar.thumb", "image", thumb("#b4bbc5"), ("disabled", blank),
-                             ("pressed", thumb("#6b727b")), ("active", thumb("#8a9099")), border=px(6), sticky="nswe")
-        style.layout(f"{way}.TScrollbar", [(f"{way}.Scrollbar.trough", {"sticky": "nswe", "children": [
-            (f"Flat.{way}.Scrollbar.thumb", {"expand": True, "sticky": "nswe"})]})])
-        style.configure(f"{way}.TScrollbar", troughcolor=BG, bordercolor=BG, background=BG, borderwidth=0)
-        style.map(f"{way}.TScrollbar", background=[])
+        for name, under in ((way, FIELD), (f"Page.{way}", BG)):  # inside a list or text box, beside a page
+            style.element_create(f"Flat.{name}.Scrollbar.thumb", "image", thumb(THUMB, under), ("disabled", blank),
+                                 ("pressed", thumb(THUMB_PRESSED, under)), ("active", thumb(THUMB_HOVER, under)),
+                                 border=px(6), sticky="nswe")
+            style.layout(f"{name}.TScrollbar", [(f"{way}.Scrollbar.trough", {"sticky": "nswe", "children": [
+                (f"Flat.{name}.Scrollbar.thumb", {"expand": True, "sticky": "nswe"})]})])
+            style.configure(f"{name}.TScrollbar", troughcolor=under, bordercolor=under, lightcolor=under, darkcolor=under,
+                            background=under, borderwidth=0)
+            style.map(f"{name}.TScrollbar", background=[])
 
     # groups of controls, dividers, tabs, progress
     style.configure("TLabelframe", bordercolor=BG, relief="flat", borderwidth=0)
     style.configure("TLabelframe.Label", font=STRONG, foreground=INK, background=BG)
     style.configure("Sash", sashthickness=px(6), gripcount=0, lightcolor=BG, bordercolor=BG, background=BG)
     style.configure("TPanedwindow", background=BG)
+    style.configure("TSeparator", background=BORDER, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
     style.configure("TNotebook", background=BG, bordercolor=BORDER, lightcolor=BG, darkcolor=BG)
     style.configure("TNotebook.Tab", padding=(px(12), px(4)), background=BG, bordercolor=BG, lightcolor=BG, foreground=MUTED)
     style.map("TNotebook.Tab", background=[("selected", BG), ("active", HOVER)], foreground=[("selected", ACCENT)],
@@ -339,23 +378,28 @@ def apply_theme(root):
     style.configure("Side.TFrame", background=SIDE_BG)
     style.configure("Side.TLabel", background=SIDE_BG, foreground=MUTED, font=STRONG)
     flat = shape(SIDE_BG, under=SIDE_BG)
-    here = [box(0, 0, px(32), px(20), px(4), "#dfe6ee"), box(0, px(4), px(3), px(16), px(1.5), ACCENT)]
+    here = [box(0, 0, px(32), px(20), px(4), HERE_BG), box(0, px(4), px(3), px(16), px(1.5), ACCENT)]
     chosen = paint(root, px(32), px(20), here, SIDE_BG)
     at_keys = paint(root, px(32), px(20), [box(0, 0, px(32), px(20), px(4), ACCENT)] + [
-        box(px(1), px(1), px(31), px(19), px(3), "#dfe6ee"), here[1]], SIDE_BG)
+        box(px(1), px(1), px(31), px(19), px(3), HERE_BG), here[1]], SIDE_BG)
     pictures.extend((chosen, at_keys))
     stretch("Nav.button", flat, ("focus", "selected", at_keys), ("focus", shape(SIDE_BG, ACCENT, thick=2, under=SIDE_BG)),
             ("selected", chosen),
             ("active", shape(PRESSED, under=SIDE_BG)))
-    stretch("Chip.button", shape(BG, BORDER, 10), ("focus", shape(BG, ACCENT, 10, thick=2)),
+    stretch("Chip.button", shape(FIELD, BORDER, 10), ("focus", shape(FIELD, ACCENT, 10, thick=2)),
             ("selected", shape(NOTE_BG, ACCENT, 10)), ("active", shape(HOVER, EDGE, 10)), radius=10)
-    stretch("Link.button", shape(BG, BG), ("focus", shape(BG, ACCENT)), ("active", shape(PRESSED)))
-    for name, part in (("Nav", "Nav.button"), ("Chip", "Chip.button"), ("Step", "Link.button"), ("Link", "Link.button")):
+    for name, under in (("Step.button", BG), ("Link.button", INFO_BG)):
+        stretch(name, shape(under, under=under), ("focus", shape(under, ACCENT, under=under)),
+                ("active", shape(PRESSED, under=under)))
+    style.layout("Bar.TMenubutton", [("Step.button", {"sticky": "nswe", "children": [
+        ("Menubutton.padding", {"sticky": "nswe", "children": [("Menubutton.label", {"sticky": "nswe"})]})]})])
+    style.configure("Bar.TMenubutton", padding=(px(8), px(3)), width=0)
+    for name, part in (("Nav", "Nav.button"), ("Chip", "Chip.button"), ("Step", "Step.button"), ("Link", "Link.button")):
         style.layout(f"{name}.Toolbutton", [(part, {"sticky": "nswe", "children": [
             ("Toolbutton.padding", {"sticky": "nswe", "children": [("Toolbutton.label", {"sticky": "nswe"})]})]})])
         style.map(f"{name}.Toolbutton", background=[], relief=[], foreground=[])
     style.configure("Nav.Toolbutton", background=SIDE_BG, padding=(px(10), px(6)), anchor="w")
-    style.map("Nav.Toolbutton", foreground=[("selected", ACCENT_PRESSED)], font=[("selected", STRONG)])
+    style.map("Nav.Toolbutton", foreground=[("selected", ACCENT_PRESSED if LOOK == "light" else ACCENT)], font=[("selected", STRONG)])
     style.configure("Small.Nav.Toolbutton", padding=(px(6), px(5)), anchor="center", font=(UI_FONT[0], 8))
     style.map("Small.Nav.Toolbutton", font=[])
     style.configure("Chip.Toolbutton", padding=(px(9), px(2)))
@@ -372,25 +416,44 @@ def apply_theme(root):
         except tk.TclError:
             pass  # a key only Linux has
 
+    if LOOK == "dark":
+        for kind in {"Toplevel", root.winfo_class()}:
+            root.bind_class(kind, "<Map>", lambda e: dark_title(e.widget), add="+")
+
     # classic Tk widgets (text boxes, lists, menus): flat, thin border, blue line while typing
     for kind in ("Frame", "Label", "Toplevel", "Canvas", "Text", "Listbox", "Menu"):
-        root.option_add(f"*{kind}.background", BG)
+        root.option_add(f"*{kind}.background", FIELD if kind in ("Text", "Listbox", "Menu") else BG)
+        if kind not in ("Frame", "Toplevel", "Canvas"):
+            root.option_add(f"*{kind}.foreground", INK)
     for opt, value in (("*Text.relief", "flat"), ("*Text.borderWidth", 0), ("*Text.highlightThickness", 1),
-                       ("*Text.highlightBackground", BORDER), ("*Text.highlightColor", ACCENT), ("*Text.foreground", INK),
-                       ("*Text.selectBackground", "#b9d8f5"), ("*Text.selectForeground", "#000000"),
+                       ("*Text.highlightBackground", BORDER), ("*Text.highlightColor", ACCENT), ("*Text.insertBackground", INK),
+                       ("*Text.selectBackground", PICKED), ("*Text.inactiveSelectBackground", CHOSEN),
+                       ("*Text.selectForeground", INK),
                        ("*Text.insertWidth", 2), ("*Text.padX", px(5)), ("*Text.padY", px(3)), ("*Listbox.relief", "flat"), ("*Listbox.borderWidth", 0),
                        ("*Listbox.highlightThickness", 1), ("*Listbox.highlightBackground", BORDER),
                        ("*Listbox.highlightColor", ACCENT), ("*Listbox.selectBackground", CHOSEN),
                        ("*Listbox.selectForeground", INK), ("*TCombobox*Listbox.font", UI_FONT),
                        ("*Menu.font", UI_FONT), ("*Menu.activeBackground", CHOSEN), ("*Menu.activeForeground", INK),
+                       ("*Menu.disabledForeground", MUTED), ("*Menu.selectColor", INK),
                        ("*Menu.relief", "flat")):
         root.option_add(opt, value)
+
+
+def dark_title(window):
+    """A dark title bar, where Windows can (10 since 2020, and 11)."""
+    try:
+        import ctypes
+        window.update_idletasks()
+        handle = ctypes.windll.user32.GetParent(window.winfo_id())
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, 20, ctypes.byref(ctypes.c_int(1)), 4)
+    except (ImportError, AttributeError, OSError, tk.TclError):
+        pass
 
 
 def framed(parent, make):
     """A frame with a thin line around it, blue while what make(frame) puts into it has the keyboard. The scrollbar goes
     inside the line too. Returns (frame, widget)."""
-    frame = tk.Frame(parent, highlightthickness=1, highlightbackground=BORDER)
+    frame = tk.Frame(parent, background=FIELD, highlightthickness=1, highlightbackground=BORDER)
     widget = make(frame)
     widget.bind("<FocusIn>", lambda e: frame.configure(highlightbackground=ACCENT), add="+")
     widget.bind("<FocusOut>", lambda e: frame.configure(highlightbackground=BORDER), add="+")
@@ -401,7 +464,7 @@ class ScrolledText(tk.Text):
     """tkinter.scrolledtext with the scrollbar of this look (that one always has the old Windows one)."""
 
     def __init__(self, master=None, **kw):
-        self.frame = tk.Frame(master, highlightthickness=1, highlightbackground=BORDER)
+        self.frame = tk.Frame(master, background=FIELD, highlightthickness=1, highlightbackground=BORDER)
         self.vbar = ttk.Scrollbar(self.frame, orient="vertical")
         self.vbar.pack(side="right", fill="y")
         super().__init__(self.frame, yscrollcommand=self.vbar.set, **{"highlightthickness": 0, **kw})

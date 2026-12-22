@@ -5,6 +5,8 @@ from tkinter import ttk
 
 import test_gui as base
 import gui
+import look
+import store
 
 
 class Look(base.GuiCase):
@@ -119,6 +121,53 @@ class Look(base.GuiCase):
             count = int(tab.chip[text].cget("text").split()[-1])
             self.assertEqual(len(tab.res_tree.get_children()), count, text)
             self.assertIn(text, tab.FILTERS)
+
+    def test_text_can_be_read_in_both_looks(self):
+        def light(colour):
+            parts = [int(colour[k:k + 2], 16) / 255 for k in (1, 3, 5)]
+            return sum(w * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4)
+                       for w, c in zip((.2126, .7152, .0722), parts))
+        pairs = {(ink, on) for ink in ("INK", "MUTED") for on in (
+            "BG", "FIELD", "SIDE_BG", "HOVER", "QUIET_BG", "INFO_BG", "GROUP_BG", "SUBGROUP_BG", "STRIPE", "CHOSEN")}
+        pairs |= {(ink, on) for ink in ("HEADING", "GOOD", "BAD", "WARN") for on in ("BG", "FIELD", "SUBGROUP_BG", "CHOSEN")}
+        pairs |= {("INK", on) for on in ("PRESSED", "NOTE_BG", "BAD_BG", "WARN_BG", "PICKED", "HERE_BG", "DEL_BG", "INS_BG",
+                                         "FINDING_BG", "FOUND_BG", *look.SAMPLE)}
+        pairs |= {("WARN", "WARN_BG"), ("GOOD", "GOOD_BG"), ("ON_ACCENT", "ACCENT"), ("ON_ACCENT", "ACCENT_HOVER"),
+                  ("ON_ACCENT", "ACCENT_PRESSED"), ("HEADING", "INFO_BG"), ("HEADING", "PRESSED")}
+        both = {**look.COLOURS, **look.SAMPLE}
+        for n, name in enumerate(look.LOOKS):
+            for ink, on in sorted(pairs):
+                a, b = sorted((light(both[ink][n]), light(both[on][n])))
+                self.assertGreaterEqual((b + .05) / (a + .05), 4.5, f"{name}: {ink} on {on}")
+
+    def test_changing_the_look_goes_on_where_you_were(self):
+        app = self.loaded()
+        run = app.run["id"]
+        app.go_to(app.groups)
+        app.update()
+        app.look_var.set("light" if look.LOOK == "dark" else "dark")
+        other = app.look_var.get()
+        app.change_look()
+        with self.assertRaises(tk.TclError):
+            app.winfo_exists()  # closed: main.py opens the next one
+        after = gui.App(app.again)
+        self.addCleanup(self.stop, after)
+        after.update()
+        self.assertEqual((look.LOOK, gui.BG, after.cget("background")), (other, look.BG, look.BG))
+        self.assertEqual((after.page.get(), after.run["id"], after.look_var.get()), ("groups", run, other))
+
+    def test_the_look_stays_when_the_user_keeps_unsaved_work(self):
+        app = self.loaded()
+        before = look.LOOK
+        app.assess.res_tree.selection_set(app.assess.res_tree.get_children()[0])
+        app.update()
+        app.assess.comment.insert("1.0", "not applied yet")
+        self.answers["Change the colours?"] = False
+        app.look_var.set("light" if before == "dark" else "dark")
+        app.change_look()
+        self.assertTrue(app.winfo_exists())
+        self.assertIn("not applied", self.said[-1][2])
+        self.assertEqual((app.look_var.get(), app.again, store.load_my_view()["look"]), (before, None, before))
 
     def test_every_tooltip_belongs_to_a_button(self):
         with open(gui.__file__, encoding="utf-8") as f:

@@ -69,7 +69,8 @@ class GuiCase(unittest.TestCase):
             self.ids.append(rule["id"])
         store.save_group({"id": "LAB", "description": "", "patterns": ["LAB-*"], "stigs": [NDM, RTR],
                           "rule_choices": {}})
-        store.save_my_view({"quick_start_seen": True, "mode": "run"})
+        store.save_my_view({"quick_start_seen": True, "mode": "run",
+                            "look": os.environ.get("STIGTOOL_TEST_LOOK", "light")})  # "dark": all of it in dark
         self.said, self.answers = [], {}
         for name, default in (("showinfo", "ok"), ("showerror", "ok"), ("showwarning", "ok"), ("askyesno", True),
                               ("askokcancel", True)):

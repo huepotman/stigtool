@@ -16,7 +16,10 @@ jobs:
       - shell: pwsh
         continue-on-error: true
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
-      - run: python tests/screenshots.py shots
+      - run: python tests/screenshots.py shots/light
+      - run: python tests/screenshots.py shots/dark
+        env:
+          STIGTOOL_TEST_LOOK: dark
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots

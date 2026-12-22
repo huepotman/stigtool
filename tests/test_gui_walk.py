@@ -149,7 +149,7 @@ class Walk(GuiCase):
         elif isinstance(w, tk.Menu):
             for i in range((w.index("end") if w.index("end") is not None else -1) + 1):
                 if w.type(i) in ("command", "checkbutton", "radiobutton") and w.entrycget(i, "state") != "disabled" \
-                        and w.entrycget(i, "label") != "Exit":
+                        and w.entrycget(i, "label") not in ("Exit", "Light colours", "Dark colours"):
                     out.append((w.entrycget(i, "label"), lambda w, i=i: w.invoke(i)))
         elif isinstance(w, ttk.Combobox):
             for i in range(min(len(w["values"]), 9)):
@@ -296,7 +296,7 @@ class Walk(GuiCase):
         out["harden scripts"] = generated
         out["changed check"] = lambda: gui.RuleEditor.open(
             app, NDM, next(iter(ndm.values())), app.rule_by_id(self.ids[0]), app.reload)
-        out["menu"] = lambda: next(w for w in app.winfo_children() if isinstance(w, tk.Menu))
+        out["menu"] = lambda: app.menu_bar
         dialog = lambda make: lambda: self.not_modal(make)
         out.update({
             "placement": dialog(lambda: gui.PlacementDialog(app)), "quick start": lambda: gui.QuickStart(app),
@@ -358,7 +358,7 @@ class EmptyInstall(Walk):
 
     def screens_empty(self, name):
         if name == "menu":
-            return lambda: next(w for w in self.app.winfo_children() if isinstance(w, tk.Menu))
+            return lambda: self.app.menu_bar
         return self.tab(name)
 
 

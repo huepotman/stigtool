@@ -1,4 +1,9 @@
-"""Pictures of the main screens on Windows, with made-up data:  python tests/screenshots.py FOLDER"""
+"""Pictures of the main screens on Windows, with made-up data:  python tests/screenshots.py FOLDER
+
+They are also printed as text (base64), for whoever can read the build log but not download files. The environment
+variable STIGTOOL_TEST_LOOK picks the look: light or dark.
+"""
+import base64
 import subprocess
 import sys
 import time
@@ -40,6 +45,8 @@ class Pictures(test_gui_walk.Walk):
                 time.sleep(.05)
             path = FOLDER / (name.replace(" ", "_") + ".png")
             subprocess.run(["powershell", "-NoProfile", "-Command", CAPTURE.format(path)], check=True)
+            print(f"PICTURE {path.name}")
+            print(base64.b64encode(path.read_bytes()).decode())
         self.close_all()
 
 

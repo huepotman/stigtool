@@ -48,16 +48,19 @@ def main():
         return 1
     try:
         import gui
-        app = gui.App()
 
         def on_error(exc, value, tb):
             logging.error("Unhandled error:\n%s", "".join(traceback.format_exception(exc, value, tb)))
             from tkinter import messagebox
             messagebox.showerror("Error", f"{value}\n\nDetails were written to logs/stigtool.log")
 
-        app.report_callback_exception = on_error
         logging.info("Started by %s", store.current_user())
-        app.mainloop()
+        again = {}
+        while again is not None:  # (light <-> dark: the window opens again)
+            app = gui.App(again)
+            app.report_callback_exception = on_error
+            app.mainloop()
+            again = app.again
     except Exception as e:
         logging.exception("Startup failed")
         show_error("Startup failed", f"{e}\n\nDetails were written to logs/stigtool.log")

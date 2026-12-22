@@ -68,6 +68,9 @@ for an update: that is for bringing rules in from another site.
 The sidebar on the left lists every page, in two parts. In a narrow window it shrinks to icons with short names. The part
 you used last is remembered on your own PC.
 
+**View > Dark colours** (or Light colours) changes the look, for you only. The window closes and opens again on the same page.
+Windows itself draws the file pickers and the message boxes, so those stay as Windows has them.
+
 - **Run an assessment** is for collecting, reviewing and writing checklists. Most people only need this mode.
 - **Set up and rules** is done once, by one person: pages 1 to 4 in that order. Until it is done, a blue line next to the
   title says what to do next. It is for importing STIGs, building rules, defining device groups and reviewing fix commands.

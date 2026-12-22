@@ -26,11 +26,12 @@ import collect
 import drafts
 import harden
 import llm_handoff
+import look
 import rules as engine
 import store
 from checklist import LABEL_TO_STATUS, STATUS_LABELS, STATUSES
-from look import (ACCENT, BAD, BAD_BG, BORDER, GOOD, GOOD_BG, GROUP_BG, HEADING, HIGHLIGHT, INFO_BG, INK, MONO, MUTED,
-                  NOTE_BG, OTHER, QUIET_BG, RESULT_COLOR, STATE_ROW, STATUS_ROW, STRIPE, STRONG, SUBGROUP_BG,
+from look import (ACCENT, BAD, BAD_BG, BORDER, DEL_BG, FAINT, FIELD, FINDING_BG, FOUND_BG, GOOD, GOOD_BG, GROUP_BG, HEADING,
+                  HIGHLIGHT, INFO_BG, INK, INS_BG, LOOKS, MONO, MUTED, NOTE_BG, OTHER, QUIET_BG, RESULT_COLOR, STATE_ROW, STATUS_ROW, STRIPE, STRONG, SUBGROUP_BG,
                   SUBTITLE, ScrolledText, TITLE, UI_FONT, WARN, WARN_BG, apply_theme, draw_marker, framed, icon, text_scale)
 
 RULE_STATES = ["draft", "active", "retired"]
@@ -209,7 +210,7 @@ class Tips:
         self.window = win = tk.Toplevel(widget)
         win.withdraw()
         win.overrideredirect(True)
-        tk.Label(win, text=text, bg="white", fg=INK, font=UI_FONT, justify="left", padx=8, pady=5, highlightthickness=1,
+        tk.Label(win, text=text, bg=FIELD, fg=INK, font=UI_FONT, justify="left", padx=8, pady=5, highlightthickness=1,
                  highlightbackground=MUTED, wraplength=int(420 * text_scale(widget))).pack()
         win.update_idletasks()
         left, top, width, height = screen_area(widget)
@@ -394,7 +395,7 @@ def empty_hint(tree, text):
     """What to do, written across an empty list (no text: take it away)."""
     hint = getattr(tree, "hint", None)
     if hint is None:
-        hint = tree.hint = tk.Label(tree, bg="white", fg=MUTED, font=UI_FONT, justify="center")
+        hint = tree.hint = tk.Label(tree, bg=FIELD, fg=MUTED, font=UI_FONT, justify="center")
         tree.bind("<Configure>", lambda e: hint.configure(wraplength=max(120, e.width - 40)), add="+")
     if text and not tree.get_children():
         hint.configure(text=text)
@@ -558,7 +559,7 @@ class ScrollFrame(ttk.Frame):
     def __init__(self, parent):
         super().__init__(parent)
         self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
-        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview, style="Page.Vertical.TScrollbar")
         self.canvas.configure(yscrollcommand=self.bar.set)
         self.canvas.pack(side="left", fill="both", expand=True)
         self.inner = ttk.Frame(self.canvas)
@@ -865,11 +866,23 @@ def open_folder(path):
 
 # ---------------------------------------------------------------- application
 
+def use_look(name):
+    """Light or dark: the colour names of look.py, here too."""
+    look.use_look(name)
+    globals().update({key: getattr(look, key) for key in look.COLOURS})
+
+
 class App(tk.Tk):
-    def __init__(self):
+    def __init__(self, again=None):
+        """again: where to go on after change_look (see there)."""
         super().__init__()
         self.title("STIG Group Assessment Tool")
+        self.again, back = None, again or {}
+        use_look(store.load_my_view().get("look"))
         maximize(self, 1320, 840)
+        if back.get("place"):
+            self.state("normal")
+            self.geometry(back["place"])
         left, top, w, h = screen_area(self)  # still usable snapped to half of a 1920x1080 screen at 125% scaling
         self.minsize(min(760, w), min(560, h))
         apply_theme(self)
@@ -913,8 +926,10 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):  # scrolling past a dropdown must not change it
             self.unbind_class("TCombobox", event)
-        self.load_newest_run()
+        self.load_newest_run(back.get("run"))
         self.refresh_all()
+        if back.get("page"):
+            self.go_to(getattr(self, back["page"]))
         self.after(200, self.warn_unreadable)
         self.after(300, self.first_start)
         self.after(600, self.tidy_fixes)
@@ -930,10 +945,12 @@ class App(tk.Tk):
             QuickStart(self)
             store.save_my_view({"quick_start_seen": True})
 
-    def load_newest_run(self):
-        """The newest run that can be read; a damaged file is skipped (and named by warn_unreadable)."""
+    def load_newest_run(self, first=None):
+        """The newest run that can be read; a damaged file is skipped (and named by warn_unreadable). first: the id of a
+        run to prefer."""
         self.bad_runs = []
-        for path in store.list_runs()[:20]:
+        runs = store.list_runs()
+        for path in [p for p in runs if p == (store.run_path(first) if first else None)] + runs[:20]:
             try:
                 mtime = path.stat().st_mtime  # before reading: a save in between then shows as a change
                 run = store.load_run(path)
@@ -1046,17 +1063,30 @@ class App(tk.Tk):
         self.nb.select(tab)
 
     def build_menu(self):
-        menu = tk.Menu(self)
-        self.config(menu=menu)
+        if look.LOOK == "dark":  # Windows draws the menu bar of a window itself, always light: so a bar of our own
+            bar = ttk.Frame(self, padding=(4, 2))
+            bar.pack(side="top", fill="x", before=self.status)
+            self.bind("<F10>", lambda e: (bar.winfo_children()[0].focus_set(), "break")[-1])
+        else:
+            bar = tk.Menu(self)
+            self.config(menu=bar)
+
+        self.menu_bar = bar
 
         def cascade(label, items):
-            sub = tk.Menu(menu, tearoff=0)
+            if look.LOOK == "dark":
+                button = ttk.Menubutton(bar, text=label, style="Bar.TMenubutton")
+                button.pack(side="left")
+                sub = tk.Menu(button, tearoff=0)
+                button["menu"] = sub
+            else:
+                sub = tk.Menu(bar, tearoff=0)
+                bar.add_cascade(label=label, menu=sub)
             for item in items:
                 if item is None:
                     sub.add_separator()
                 else:
                     sub.add_command(label=item[0], command=item[1])
-            menu.add_cascade(label=label, menu=sub)
             return sub
 
         cascade("File", [("Open previous assessment run...", lambda: (self.go_to(self.assess),
@@ -1085,6 +1115,10 @@ class App(tk.Tk):
                          command=lambda: PortRolesDialog(self))
         team.add_command(label="Site values (DoD banner, NTP / AAA / syslog servers...)...",
                          command=lambda: SiteValuesDialog(self))
+        view = cascade("View", [])
+        self.look_var = tk.StringVar(value=look.LOOK)
+        for name, label in LOOKS.items():
+            view.add_radiobutton(label=f"{label} colours", value=name, variable=self.look_var, command=self.change_look)
         cascade("Help", [("Quick start", lambda: QuickStart(self)),
                          ("Open the README", lambda: open_folder(store.paths.root / "README.md"))])
 
@@ -1226,7 +1260,22 @@ class App(tk.Tk):
         self.nb.unbind("<<NotebookTabChanged>>")  # tabs going away count as a change of tab
         super().destroy()
 
-    def quit_app(self):
+    def change_look(self):
+        """Light <-> dark. Colours are read when a window is built, so the main window closes and main.py opens it again
+        in the new look, on the same page and with the same run."""
+        name = self.look_var.get()
+        if name == look.LOOK:
+            return
+        again = {"page": self.page.get(), "run": self.run["id"] if self.run else None,
+                 "place": None if self.state() == "zoomed" else self.geometry()}
+        if self.quit_app("Change the colours?", "The window has to open again to change its colours. ", "Change anyway?"):
+            store.save_my_view({"look": name})
+            self.again = again
+        else:
+            self.look_var.set(look.LOOK)
+
+    def quit_app(self, title="Close the tool?", before="", ask="Close anyway?"):
+        """Close, unless a dialog is open or the user wants to save something first. Returns whether it closed."""
         try:
             dialog = self.grab_current()
         except KeyError:
@@ -1234,7 +1283,7 @@ class App(tk.Tk):
         if dialog is not None and dialog.winfo_toplevel() is not self:  # Windows lets people close the main window
             dialog.winfo_toplevel().lift()                              # behind an open dialog
             self.bell()
-            return
+            return False
         unsaved = [f"your changes to rule {e.r.get('id') or '(new)'} for {e.control['vuln_id']}" for e in self.open_editors
                    if not e.readonly and e.changed()]
         if self.fixes.dirty():
@@ -1243,12 +1292,13 @@ class App(tk.Tk):
         if self.assess.unapplied_count():
             unsaved.append(f"{self.assess.unapplied_count()} review change(s) were not applied: {self.assess.unapplied_names()}")
         if unsaved and not messagebox.askyesno(
-                "Close the tool?", "Unsaved work will be lost:\n\n- " + "\n- ".join(unsaved) + "\n\nClose anyway?",
+                title, before + "Unsaved work will be lost:\n\n- " + "\n- ".join(unsaved) + f"\n\n{ask}",
                 icon="warning", default="no"):
-            return
+            return False
         for editor in list(self.open_editors):
             editor.release()
         self.destroy()
+        return True
 
 
 # ---------------------------------------------------------------- 1. checklists
@@ -1268,8 +1318,8 @@ def word_diff(widget, old, new):
 
 def diff_text_widget(parent, height=20):
     t = ScrolledText(parent, wrap="word", font=UI_FONT, height=height)
-    t.tag_configure("del", background="#ffc9c9", overstrike=True)
-    t.tag_configure("ins", background="#b9f0b4", underline=True)
+    t.tag_configure("del", background=DEL_BG, overstrike=True)
+    t.tag_configure("ins", background=INS_BG, underline=True)
     t.tag_configure("head", font=STRONG, spacing1=8)
     return t
 
@@ -2279,7 +2329,7 @@ class ConditionList(ttk.Frame):
         self.grow = grow  # False: the list is given its height by the layout instead of sizing itself
         t = self.t = tk.Text(self, wrap="word", height=min_lines, width=50, font=UI_FONT, cursor="arrow",
                              padx=4, pady=4, relief="flat", highlightthickness=1, highlightbackground=BORDER,
-                             selectbackground="#ffffff", selectforeground="#000000", inactiveselectbackground="#ffffff",
+                             selectbackground=FIELD, selectforeground=INK, inactiveselectbackground=FIELD,
                              tabs=("2.6c",))
         sb = ttk.Scrollbar(self, orient="vertical", command=t.yview)
         t.configure(yscrollcommand=sb.set)
@@ -2970,8 +3020,8 @@ class RuleEditor(tk.Toplevel):
         t.tag_configure("meta", foreground=MUTED)
         t.tag_configure("head", font=STRONG, foreground=HEADING, spacing1=10, spacing3=4)
         t.tag_configure("cli", font=MONO, background=QUIET_BG, lmargin1=12, lmargin2=12)
-        t.tag_configure("finding", background="#ffe2b8", font=STRONG)
-        t.tag_configure("hit", background="#fff36b")
+        t.tag_configure("finding", background=FINDING_BG, font=STRONG)
+        t.tag_configure("hit", background=FOUND_BG)
         c = self.control
         t.insert("end", c["title"] + "\n", "title")
         t.insert("end", f"{c['vuln_id']}   {c['rule_ver']}   severity: {c['severity']}\n", "meta")
@@ -3205,8 +3255,9 @@ class RuleEditor(tk.Toplevel):
         self.sample_state = fit_text(ttk.Label(f, text="", foreground=MUTED))
         self.sample_state.pack(fill="x")
 
-        tf = ttk.Frame(f)  # packed last so the widgets below it always get their space
-        self.sample_text = config_wrap(tk.Text(tf, height=12, width=50, font=MONO, undo=True), stripes=False)
+        # packed last so the widgets below it always get their space
+        tf, self.sample_text = framed(f, lambda frame: config_wrap(tk.Text(
+            frame, height=12, width=50, font=MONO, undo=True, highlightthickness=0), stripes=False))
         ys = ttk.Scrollbar(tf, orient="vertical", command=self.sample_text.yview)
         self.sample_text.configure(yscrollcommand=ys.set)
         self.sample_text.grid(row=0, column=0, sticky="nsew")
@@ -4635,7 +4686,8 @@ class ConditionDialog(tk.Toplevel):
         sectioned = c["scope"] != "all"
         self.w_section.configure(state="normal" if sectioned else "disabled")
         for w in (self.w_only, self.w_exclude):
-            w.configure(state="normal" if sectioned else "disabled", background="white" if sectioned else "#f0f0f0")
+            w.configure(state="normal" if sectioned else "disabled", background=FIELD if sectioned else QUIET_BG,
+                        foreground=INK if sectioned else FAINT)
         for w in (self.w_section_how, self.w_if_none, self.w_port_mode):
             w.configure(state="readonly" if sectioned else "disabled")
         mode, _ = self.port_choice()
