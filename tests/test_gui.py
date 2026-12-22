@@ -194,6 +194,9 @@ class WindowSizes(GuiCase):
         self.buttons_in_view(editor)
         handoff = gui.AiHandoffDialog(editor)
         self.buttons_in_view(handoff)
+        handoff.minsize(1, 1)  # narrow, as wider fonts would make it: the ticks may be cut off, not the buttons
+        handoff.geometry(f"{int(500 * self.scaling)}x{handoff.winfo_height()}")
+        self.buttons_in_view(handoff)
         handoff.destroy()
         gui.ShareDialog(editor)
         self.assertGreaterEqual(len(self.dialogs), 10)

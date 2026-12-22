@@ -3863,6 +3863,9 @@ class AiHandoffDialog(tk.Toplevel):
         self.bad.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
         opts = ttk.Frame(one)
         opts.grid(row=3, sticky="we", pady=(6, 0))
+        # the buttons first: in a narrow window the ticks are cut off, never these
+        ttk.Button(opts, text="Preview prompt...", command=self.preview).pack(side="right")
+        ttk.Button(opts, text="Copy prompt", style="Accent.TButton", command=self.copy).pack(side="right", padx=6)
         editor.store_sample()
         self.samples = {c: t for c, t in editor.sample.items() if c in editor.commands() and t.strip()}
         lines = sum(len(engine.split_lines(t)) for t in self.samples.values())
@@ -3874,10 +3877,7 @@ class AiHandoffDialog(tk.Toplevel):
         if not self.samples:
             cb.state(["disabled"])
         self.mask = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opts, text="Mask passwords / keys / communities", variable=self.mask).pack(side="left",
-                                                                                                padx=12)
-        ttk.Button(opts, text="Preview prompt...", command=self.preview).pack(side="right")
-        ttk.Button(opts, text="Copy prompt", style="Accent.TButton", command=self.copy).pack(side="right", padx=6)
+        ttk.Checkbutton(opts, text="Mask passwords and keys", variable=self.mask).pack(side="left", padx=12)
 
         two = ttk.LabelFrame(body, text=" 2. Paste the AI's answer and check it ", padding=6)
         two.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 6))
