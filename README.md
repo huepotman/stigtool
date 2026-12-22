@@ -71,12 +71,19 @@ The switch at the top picks what you see. Each person's choice is remembered on 
 - **Set up and rules** is done once, by one person: tabs 1 to 4 in that order. Until it is done, a blue line next to the
   switch says what to do next. It is for importing STIGs, building rules, defining device groups and reviewing fix commands.
 
+**Markers and tooltips:** the small marker in front of a row shows its state by shape as well as colour: tick = good,
+cross = Open or failed, **!** = needs attention, dash = not applicable or manual only, empty ring = no rule yet, dot in a
+ring = draft, plus = changed or added by a person, cross in a ring = Open on purpose. Rest the mouse on a marker, a
+button or a cut-off cell for a moment to read what it means or its whole text.
+
 Less common actions are in the menu bar (**File, Assessment, Rules, Team settings**). In lists, the **More...**
 button and right-click hold the less common actions for the selected row.
 
 ## Running an assessment
 
-The **Assessment** tab is one page with four steps, top to bottom:
+The **Assessment** tab is one page with four steps, top to bottom. The line at the top of the window (**Collect > Import >
+Review > Write**) shows where you are and what is left; click a step to go to it. **Write (changed since - write
+again)** means a result was changed after its checklist was written.
 
 1. **Collect:** choose the groups in the **groups** dropdown (it has *All groups* and *None*) and click **Copy
    collection script**. Paste it into SolarWinds *Execute Command
@@ -120,7 +127,7 @@ Importing a file that is not SolarWinds output is refused and leaves the current
 ## Setting up (Set up and rules)
 
 1. **Checklists:** import the blank checklist for each STIG. There is one row per STIG. Expand it to see every file
-   imported for it, with release, date and who imported it. The row turns yellow if the STIG has no file in the
+   imported for it, with release, date and who imported it. The row gets a **!** marker if the STIG has no file in the
    team's output format, or if rules need review. Right-click a file to remove it.
 2. **Device groups:** click **New group** and answer three questions: the group's name, which STIGs it gets, and
    which devices belong (hostname patterns like `*-ACCESS`, with a live preview). For devices whose names follow no
@@ -220,7 +227,7 @@ What sharing does:
 - **Make separate copies instead...** creates independent DRAFT rules. Use copies only when a check needs different
   logic, because each copy then has to be fixed on its own.
 
-The **Shared with** column on the Rules tab shows which rules are shared.
+The **Shared** column on the Rules tab shows which rules are shared.
 
 ## Checking the checklists open in STIG Viewer
 

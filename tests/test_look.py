@@ -1,0 +1,130 @@
+"""The step line, the markers in the lists and the tooltips."""
+import tkinter as tk
+import unittest
+from tkinter import ttk
+
+import test_gui as base
+import gui
+
+
+class Look(base.GuiCase):
+    def kinds(self):
+        steps, now = self.app.steps.state_of()
+        return [k for k, _ in steps], [t for _, t in steps], now
+
+    def loaded(self):
+        app = self.start()
+        self.feed(base.output(["LAB-1"]))
+        return app
+
+    def test_steps_from_collecting_to_writing(self):
+        app = self.start()
+        app.run = None
+        self.assertEqual(self.kinds()[2], 0)
+        app.assess.waiting = True
+        self.assertEqual(self.kinds()[2], 1)
+        app.assess.waiting = False
+        self.feed(base.output(["LAB-1"]))
+        kinds, texts, now = self.kinds()
+        self.assertEqual((kinds[0], now), ("good", 2))
+        self.assertIn("to decide", texts[2])
+        app.assess.waiting = True  # a script was copied again while results still need a decision
+        self.assertEqual(self.kinds()[0], ["good", "now", "empty", "empty"])
+
+    def test_a_change_after_writing_is_noticed(self):
+        app = self.loaded()
+        gid = app.assess.group_var.get()
+        app.assess.wrote[app.run["id"], gid] = (app.assess.fingerprint(gid), True)
+        self.assertNotIn("changed", self.kinds()[1][3])
+        next(iter(app.run["results"][gid]["controls"].values()))["final"] = "not_applicable"
+        kinds, texts, _ = self.kinds()
+        self.assertEqual((kinds[3], texts[3]), ("warn", "Write (changed since - write again)"))
+        app.assess.wrote[app.run["id"], gid] = (app.assess.fingerprint(gid), False)
+        self.assertEqual(self.kinds()[1][3], "Write (written, not finished)")
+
+    def test_out_of_date_results_are_not_ticked(self):
+        app = self.loaded()
+        app.assess.stale_bar.pack(before=app.assess.run_paned)
+        kinds, texts, _ = self.kinds()
+        self.assertEqual((kinds[2], texts[2]), ("warn", "Review (out of date)"))
+
+    def test_failed_devices_come_first_and_the_step_shows_them(self):
+        app = self.start()
+        self.feed(base.output(["LAB-1"]) + "\nLAB-2 (192.0.2.2):\n\nConnection timed out\n" + base.BAR + "\n")
+        kinds, texts, now = self.kinds()
+        self.assertEqual((kinds[1], now), ("warn", 1))
+        self.assertIn("1 failed", texts[1])
+        app.steps.go(1)
+        self.assertIn(str(app.assess.dev_pane), app.assess.run_paned.panes())
+
+    def test_the_steps_fit_a_narrow_window(self):
+        app = self.loaded()
+        app.state("normal")
+        for width in (1300, 960, 760):
+            app.geometry(f"{width}x600+0+0")
+            for _ in range(5):
+                app.update()
+            last = app.steps.buttons[-1]
+            self.assertLessEqual(last.winfo_rootx() + last.winfo_reqwidth(), app.winfo_rootx() + app.winfo_width(), width)
+
+    def test_a_window_closes_after_the_mouse_was_on_a_button(self):
+        app = self.start()
+        win = tk.Toplevel(app)
+        b = ttk.Button(win, text="Save as a test...")
+        b.pack()
+        app.update()
+        b.event_generate("<Enter>")
+        self.assertTrue(app.tips.job)
+        b.event_generate("<Leave>")
+        self.assertFalse(app.tips.job)
+        win.destroy()
+        self.assertFalse(win.winfo_exists())
+
+    def test_a_tooltip_goes_with_a_key_or_a_refresh(self):
+        app = self.loaded()
+        tree, tips = app.assess.res_tree, app.tips
+        tips.usable = lambda w: True
+        for undo in (lambda: app.event_generate("<KeyPress-Shift_L>"), lambda: tree.delete(*tree.get_children())):
+            row = tree.get_children()[0]
+            tips.about = None
+            tips.later(tree, ("x",), lambda: tree.set(row, "title") if tree.exists(row) else "")
+            tips.show(tree, lambda: tree.set(row, "title") if tree.exists(row) else "")
+            self.assertTrue(tips.window)
+            text = tree.set(row, "title")
+            undo()
+            app.update()
+            if tips.window:
+                tips.watch(tree, lambda: tree.set(row, "title") if tree.exists(row) else "", text)
+            self.assertFalse(tips.window)
+
+    def test_every_tooltip_belongs_to_a_button(self):
+        with open(gui.__file__, encoding="utf-8") as f:
+            source = f.read()
+        for text in gui.TIPS:
+            self.assertGreater(source.count(f'"{text}'), 1, text)
+
+    def test_rows_have_a_marker_and_stripes_that_survive_sorting(self):
+        app = self.start()
+        frame, tree = gui.make_tree(app, [("a", "A", 60), ("b", "B", 60)])
+        gui.color_tags(tree, {"open": "bad", "not_a_finding": "good"})
+        for i in range(6):
+            tree.insert("", "end", iid=str(i), tags=("open" if i % 2 else "not_a_finding",), values=(9 - i, "x"))
+        app.update()
+
+        def odd():
+            return ["odd" in tree.item(i, "tags") for i in tree.get_children()]
+        self.assertEqual(odd(), [False, True] * 3)
+        app.tk.call(*app.tk.splitlist(tree.heading("a", "command")))
+        app.update()
+        self.assertEqual(tree.get_children()[0], "5")
+        self.assertEqual(odd(), [False, True] * 3)
+        self.assertTrue(tree.tag_configure("open", "image"))
+        self.assertEqual(len({str(gui.draw_marker(tree, k)) for k in set(gui.STATUS_ROW.values())}),
+                         len(set(gui.STATUS_ROW.values())))
+
+
+for _name in [n for n in dir(base.GuiCase) if n.startswith("test_")]:
+    setattr(Look, _name, None)
+
+if __name__ == "__main__":
+    unittest.main()
