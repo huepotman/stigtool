@@ -33,6 +33,8 @@ A condition is a dict:
 A "section" is a line plus the indented lines under it, which is how IOS / NX-OS
 configuration is laid out (line vty 0 4 -> transport input ssh, interface X -> ...).
 """
+import bisect
+import math
 import re
 from collections import OrderedDict
 from functools import lru_cache
@@ -67,7 +69,9 @@ TAG_ORDER = ["problem", "match", "section", "skipped"]
 
 INVALID_RE = re.compile(
     r"^\s*(% ?(Invalid input|Incomplete command|Ambiguous command|Unknown command|Unrecognized command"
-    r"|Invalid command|Permission denied|Access denied|This command is not authori[sz]ed)"
+    r"|Invalid command|Invalid (number|range|interface|value|parameter)|Authorization denied"
+    r"|This command is not authori[sz]ed)"
+    r"|(% ?)?(Permission|Access) denied|.* at '\^' marker\.?\s*$|\^\s*$"
     r"|(% ?|Error: ?)?((AAA |Command )?authorization failed|Command authorization (failed|denied))"
     r"|Line has invalid autocommand|Syntax error)", re.I | re.M)
 
@@ -130,7 +134,9 @@ def role_names(text):
 
 def role_regex(text):
     words = [w for name in role_names(text) for w in role_words(name)]
-    return re.compile(r"^\s*description\s+(" + "|".join(re.escape(w) for w in words) + r")\b", re.I)
+    # ACCESS also means ACCESS_Room2 and ACCESS2, not ACCESSORY
+    ends = [re.escape(w) + ("(?![A-Za-z])" if w[-1].isalpha() else r"(?!\d)" if w[-1].isdigit() else "") for w in words]
+    return re.compile(r"^\s*description\s+[\"']?(" + "|".join(ends) + ")", re.I)
 
 
 def describe_filter(text):
@@ -244,7 +250,9 @@ def _sections_of(text, lines, header_rx):
 
 # Lines the device changes by itself; never part of a comparison.
 VOLATILE_RE = re.compile(r"^\s*(!.*|Building configuration.*|Current configuration ?:.*|ntp clock-period .*"
-                         r"|!?(Command|Time|Running configuration last done at): .*|end)?\s*$")
+                         r"|!?(Command|Time|Running configuration last done at): .*|end"
+                         r"|Load for five secs: .*|Time source is .*)?\s*$")
+COUNTER_RE = re.compile(r"\s*(\(\d+ (estimate )?match(es)?\)|\[match=\d+\])")  # how often an access list line was hit
 
 
 def _tree(items):
@@ -254,7 +262,7 @@ def _tree(items):
     for i, line in items:
         if VOLATILE_RE.match(line):
             continue
-        depth, node = _indent(line), (i, " ".join(line.split()), [])
+        depth, node = _indent(line), (i, " ".join(COUNTER_RE.sub("", line).split()), [])
         while stack and stack[-1][0] >= depth:
             stack.pop()
         (stack[-1][1][2] if stack else root).append(node)
@@ -286,11 +294,39 @@ def _compare(expected, actual, ordered, ignore_case, path=""):
 
     left, missing, extra, matched, moved, pairs = list(actual), [], [], [], [], []
     patterns = [(e, *_line_pattern(e[1], ignore_case)) for e in expected]
+    def fits(want, a):
+        """0 when the lines under it are right too: such a pair is preferred."""
+        return 0 if not want[2] and not a[2] else int(any(_compare(want[2], a[2], ordered, ignore_case)[k] for k in (0, 1, 3)))
+
+    def pair_up(singles):
+        """{expected index: device line} for the 're:' lines, so that as many as possible get one: a loose pattern
+        must not take the only line that a stricter one accepts."""
+        owner, by_index = {}, {a[0]: a for a in left}
+        options = {w[0]: [(fits(w, a), a[0]) for a in left if rx.fullmatch(a[1])] for w, rx in singles}
+
+        def take(w, worst, seen):
+            for bad, i in options[w]:
+                if bad <= worst and i not in seen:
+                    seen.add(i)
+                    if i not in owner or take(owner[i], worst, seen):
+                        owner[i] = w
+                        return True
+            return False
+        for worst in (0, 1):
+            for w, _ in singles:
+                if w[0] not in owner.values():
+                    take(w[0], worst, set())
+        return {w: by_index[i] for i, w in owner.items()}
+
+    paired = None
     # the exact lines take theirs first, then the patterns for one line, then the ones for any number
     for want, rx, many in sorted(patterns, key=lambda p: (p[1] is not None, p[2])):
-        if rx:
+        if rx and many:
             got = [a for a in left if rx.fullmatch(a[1])]
-            got = got if many else got[:1]
+        elif rx:
+            if paired is None:
+                paired = pair_up([(e, r) for e, r, m in patterns if r and not m])
+            got = [paired[want[0]]] if want[0] in paired else []
         else:
             got = [a for a in left if norm(a[1]) == norm(want[1])][:1]
         if not got and not many:
@@ -406,7 +442,8 @@ def condition_problems(cond, commands=None):
         errs.append("section start text is empty")
     if c["check"] in ("number", "count"):
         try:
-            float(c["value"])
+            if not math.isfinite(float(c["value"])):
+                raise ValueError
         except (TypeError, ValueError):
             errs.append(f"'{c['value']}' is not a number")
         if c["op"] not in OPS:
@@ -430,8 +467,17 @@ def condition_problems(cond, commands=None):
     return errs
 
 
-def _first_number(line, m):
-    found = re.search(r"-?\d+(?:\.\d+)?", line[m.end():]) or re.search(r"-?\d+(?:\.\d+)?", line)
+def _first_number(line, m, how="contains"):
+    """The number after the text. A regex may mark it with (...). A number in front of the text ('60 days') only
+    counts when it cannot be mistaken for another column: a neighbour that is down has a state where its count
+    would be, and its address is not the count."""
+    if how == "regex" and m.re.groups:
+        found = re.search(r"-?\d+(?:\.\d+)?", m.group(1) or "")
+        return float(found.group(0)) if found else None
+    found = re.search(r"-?\d+(?:\.\d+)?", line[m.end():])
+    if not found:
+        numbers = list(re.finditer(r"(?<![\w.:-])-?\d+(?:\.\d+)?(?![\w.:])", line))
+        found = numbers[0] if len(numbers) == 1 else None
     return float(found.group(0)) if found else None
 
 
@@ -454,17 +500,20 @@ def _check_unit(c, lines, idxs, rx):
         for i in idxs:
             offsets.append((pos, i))
             pos += len(lines[i]) + 1
+        starts = [start for start, _ in offsets]
         hit_lines, empty_hit = set(), False
         for m in rx.finditer(text):
             if m.end() == m.start():
                 empty_hit = True  # a pattern of lookaheads only: true, but there is nothing to colour
                 continue
-            for start, i in offsets:
-                if start <= m.end() - 1 and start + len(lines[i]) >= m.start():
-                    hit_lines.add(i)
+            k = max(bisect.bisect_right(starts, m.start()) - 1, 0)
+            while k < len(offsets) and starts[k] <= m.end() - 1:
+                hit_lines.add(offsets[k][1])
+                k += 1
         tag = "match" if check == "pattern" else "problem"
         marks = [(i, tag) for i in sorted(hit_lines)]
-        found = bool(hit_lines) or (check == "no_pattern" and empty_hit)
+        # (one that is also true for no text at all says nothing: it does not count as found)
+        found = bool(hit_lines) or (empty_hit and (check == "no_pattern" or not rx.search("")))
         ok = found if check == "pattern" else not found
         return ok, ("pattern found" if found else "pattern not found"), marks
 
@@ -484,7 +533,7 @@ def _check_unit(c, lines, idxs, rx):
         return False, "no matching line", []
     ok, notes = True, []
     for i in hits:
-        n = _first_number(lines[i], rx.search(lines[i]))
+        n = _first_number(lines[i], rx.search(lines[i]), c["how"])
         good = n is not None and op(n, value)
         ok = ok and good
         marks.append((i, "match" if good else "problem"))

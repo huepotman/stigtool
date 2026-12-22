@@ -13,6 +13,7 @@ Group result for a control (worst device wins):
 Controls with no rule are "manual": the template's values are left untouched unless a
 reviewer sets a status.
 """
+import contextlib
 import difflib
 import fnmatch
 import re
@@ -66,14 +67,15 @@ def review_reasons(c):
         out.append("DISA changed the check text after this rule was last reviewed, so the rule may be checking the "
                    "wrong thing.")
     if c.get("recheck"):
-        out.append("The recommended result, or which devices fail, changed after the reviewer decided this.")
+        out.append("The recommended result, which devices fail, or the STIG's check text changed after the reviewer "
+                   "decided this.")
     return out
 
 
 def decision(c, final, comment):
     """The fields that record a reviewer's decision on this check (see store.DECISION_FIELDS)."""
     return {"final": final, "reviewer_comment": comment, "reviewer_changed": final != c["recommended"],
-            "decided": store.decision_basis(c), "recheck": False}
+            "decided": {**store.decision_basis(c), "final": final}, "recheck": False}
 
 
 def no_decision(c):
@@ -280,7 +282,7 @@ def commands_for_groups(groups, rules_db, index):
 
 
 HOST_SPLIT = re.compile(r"[\s,;]+")
-IP_LIKE = re.compile(r"^\(?[0-9a-fA-F.:]+\)?$")
+IP_LIKE = re.compile(r"^\(?(?=[^.:]*[.:])[0-9a-fA-F.:]+\)?$")  # (DC1 or BED2 is a name)
 
 
 def parse_hostnames(text):
@@ -381,6 +383,9 @@ def carry_decisions(old_run, run):
         before = old_run.get("results", {}).get(gid, {}).get("controls", {})
         for k, c in res["controls"].items():
             prev = before.get(k)
+            if not prev:  # DISA re-issued the check under a new Vuln ID
+                prev = next((p for p in before.values() if c["rule_ver"] and p.get("rule_ver") == c["rule_ver"]
+                             and p.get("stig_id") == c["stig_id"]), None)
             if not prev or not has_decision(prev) or prev.get("rule_id") != c["rule_id"]:
                 continue
             same = prev["recommended"] == c["recommended"]
@@ -414,6 +419,10 @@ def evaluate_run(run, groups_db, rules_db, index, progress=None):
             continue
         controls = {}
         plan = group_plan(group, rules_db, index)
+        old_controls = old.get(gid, {}).get("controls", {})
+        planned = {key_of(sid, control["vuln_id"]) for sid, control, _ in plan}
+        reissued = {(c.get("stig_id"), c["rule_ver"]): c for k, c in {**kept.get(gid, {}), **old_controls}.items()
+                    if k not in planned and c.get("rule_ver") and has_decision(c)}
         # One device at a time: its outputs are split into lines and sections once for all the rules.
         rules_used = {rule["id"]: rule for _, _, rule in plan if rule}
         found = {rid: {} for rid in rules_used}
@@ -453,7 +462,12 @@ def evaluate_run(run, groups_db, rules_db, index, progress=None):
                 rec["per_device"] = found[rule["id"]]
                 rec["recommended"] = rollup([v["status"] for v in rec["per_device"].values()])
                 rec["details"] = finding_details(rec, run)
-            prev = old.get(gid, {}).get("controls", {}).get(k) or kept.get(gid, {}).get(k) or {}
+            prev = old_controls.get(k) or kept.get(gid, {}).get(k) or {}
+            if not prev and (stig_id, control["rule_ver"]) in reissued:  # the same check under a new Vuln ID
+                prev = {**reissued[stig_id, control["rule_ver"]], "recheck": True, "token": None}
+            if (prev.get("decided") and "devices" not in prev["decided"]
+                    and prev.get("per_device")):  # decided with an older version of the tool
+                prev = {**prev, "decided": {**prev["decided"], "devices": store.decision_basis(prev)["devices"]}}
             rec["reviewer_comment"] = prev.get("reviewer_comment", "")
             for f in ("decided", "decided_by", "decided_at", "token"):
                 if prev.get(f):
@@ -461,8 +475,11 @@ def evaluate_run(run, groups_db, rules_db, index, progress=None):
             rec["recheck"] = has_decision(prev) and (
                 bool(prev.get("recheck")) or store.basis_changed(rec, prev.get("decided") or
                                                                  {"recommended": prev.get("recommended")}))
-            if prev.get("reviewer_changed"):
-                rec.update(final=prev["final"], reviewer_changed=prev["final"] != rec["recommended"])
+            decided = prev.get("decided") or {}
+            if prev.get("reviewer_changed") or decided.get("final", decided.get("recommended")) != decided.get(
+                    "recommended"):
+                want = decided["final"] if "final" in decided else prev["final"]
+                rec.update(final=want, reviewer_changed=want != rec["recommended"])
             else:
                 rec.update(final=rec["recommended"], reviewer_changed=False)
             controls[k] = rec
@@ -482,11 +499,14 @@ def evaluate_run(run, groups_db, rules_db, index, progress=None):
     run["stig_names"] = {sid: s["short"] for sid, s in index.items()}
     run["stig_releases"] = {sid: s["release"] for sid, s in index.items()}
     run["evaluated"] = store.now()
+    run["port_roles"] = dict(engine.PORT_ROLES)
+    ours = [str(store.paths.rules), str(store.paths.groups)]
+    run["unreadable"] = [Path(p).name for p, _ in store.unreadable() if str(Path(p).parent) in ours]
     return run
 
 
 def _only_decision(c):
-    return {"recommended": c.get("recommended"), **{f: c[f] for f in store.DECISION_FIELDS if f in c}}
+    return {"recommended": c.get("recommended"), "stig_id": c.get("stig_id"), "rule_ver": c.get("rule_ver"), **{f: c[f] for f in store.DECISION_FIELDS if f in c}}
 
 
 # Rules used to have an "Extra comment" that was added to the checklist for EVERY result. It was removed: text
@@ -535,6 +555,7 @@ def out_of_date(run, groups_db, rules_db, index):
     group would use now differs (another rule, a new revision, retired) or the group's STIGs changed; a device
     counts when it would now land in another group."""
     checks = 0
+    roles_changed = (run or {}).get("port_roles", engine.PORT_ROLES) != engine.PORT_ROLES
     for gid, res in (run or {}).get("results", {}).items():
         group = find_group(groups_db, gid)
         if not group:
@@ -546,6 +567,7 @@ def out_of_date(run, groups_db, rules_db, index):
             rec = res["controls"].get(k)
             if rec and ((rule or {}).get("id") != rec["rule_id"]
                         or (rule and rule.get("version", 1) != rec["rule_version"])
+                        or (rule and roles_changed and "role:" in str(rule.get("pass_logic")) + str(rule.get("na_logic")))
                         or rec.get("check_hash", control["check_hash"]) != control["check_hash"]
                         or (rule and "stig_changed" in rec and rec["stig_changed"] !=
                             (store.rule_check_hash(rule, rec["stig_id"], rec["vuln_id"]) != control["check_hash"]))):
@@ -629,7 +651,7 @@ def checklist_text(c, placement, stamp_line):
     reason = reason_text(c, stamp_line) if c["final"] else ""  # no result: only the reviewer's comment is written
     where = (placement or store.DEFAULT_PLACEMENT).get(c["final"], "comments")
     comments = [p for p in (reason if where == "comments" else "",
-                            f"Reviewer: {c['reviewer_comment']}" if c.get("reviewer_comment") else "",
+                            f"Reviewer: {redact(c['reviewer_comment'])}" if c.get("reviewer_comment") else "",
                             c.get("rule_comment")) if p]
     return {
         "status": c["final"],
@@ -657,13 +679,22 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
     new_stigs = [s for s in group.get("stigs", []) if s not in assessed]
     unresolved = unresolved_controls(results)
     recheck = [c for c in results["controls"].values() if review_reasons(c)]
-    folder_name = f"{group_id}_{store.stamp()}" + ("_REVIEW_REQUIRED" if unresolved or recheck or new_stigs else "")
+    folder_name = f"{group_id}_{store.stamp()}"
+    unfinished = bool(unresolved or recheck or new_stigs or run.get("unreadable"))
     folder, n = store.paths.output / folder_name, 1
-    while folder.exists():  # two packages in the same second (e.g. two reviewers)
+    while folder.exists() or folder.with_name(folder.name + "_REVIEW_REQUIRED").exists():  # two packages in the same second (e.g. two reviewers)
         n += 1
         folder = store.paths.output / f"{folder_name}_{n}"
     folder.mkdir(parents=True)
     messages, all_ok, written, validation, notes = [], True, [], [], []
+    if run.get("unreadable"):
+        notes.append("These rule or group files could not be read when the run was evaluated, so other rules (or none) "
+                     "may have answered their checks: " + ", ".join(run["unreadable"])
+                     + ". Restore them (data/backups, the share's previous versions) and click 'Re-run now'.")
+    absent = missing_devices(run, groups_db).get(group_id)
+    if absent:
+        notes.append(f"{len(absent)} known device(s) of this group are NOT in this assessment (no output imported): "
+                     + ", ".join(absent))
     fmt_label = checklist.FORMAT_LABELS[fmt]
 
     for stig_id in new_stigs:
@@ -698,7 +729,13 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
             if s["stig_id"] in stig_ids:
                 rel = checklist.release_label(s.get("version"), s.get("release_info"))
                 newest = (run.get("stig_releases") or {}).get(s["stig_id"])
-                if newest and newest != rel:
+                here = checklist.release_key(s.get("version"), s.get("release_info"))[:2]
+                if newest and here > _release_of(newest):
+                    unfinished = True
+                    notes.append(f"{s['short']}: {rel} was imported after this run was assessed against {newest}, so some "
+                                 "results may be for an older check text. Click 'Re-run now' and write again.")
+                elif newest and newest != rel:
+                    unfinished = True
                     notes.append(f"{s['short']}: the {fmt_label} template is {rel} but rules were assessed "
                                  f"against {newest}. Import the {newest} {fmt_label} file.")
         if skipped:
@@ -720,6 +757,18 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
             messages.append(f"{dst.name} FAILED validation - see preservation_validation_report.txt")
         else:
             written.append(dst.name)
+            by_stig = {s["stig_id"]: [c for c in s["controls"] if c["template_status"] == "not_reviewed"]
+                       for s in checklist.read_checklist(dst)["stigs"]}
+            known = {(c["stig_id"], c["vuln_id"]) for c in unresolved}
+            blank = [f"{c['vuln_id']}" for sid in stig_ids for c in by_stig.get(sid, []) if (sid, c["vuln_id"]) not in known]
+            if blank:
+                unfinished = True
+                notes.append(f"{dst.name}: {len(blank)} check(s) are Not Reviewed that this run does not know: "
+                             + ", ".join(blank[:20]))
+            others = [s["short"] for s in cat["stigs"] if s["stig_id"] not in stig_ids and by_stig.get(s["stig_id"])]
+            if others:
+                notes.append(f"{dst.name} also contains STIGs this group does not have, left as they were: "
+                             + ", ".join(others))
 
     evidence_dir = folder / "source_evidence"
     evidence_dir.mkdir()
@@ -736,13 +785,23 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
     _write(folder / "device_drift_report.txt", _drift_report(run, group_id))
     _write(folder / "unused_command_report.txt", _command_report(run, group_id, group, rules_db))
     _write(folder / "assessment_register.txt", _register(run, group_id, reviewer))
+    if unfinished or not all_ok:
+        unfinished = True
+        with contextlib.suppress(OSError):  # (somebody has it open already)
+            folder = folder.rename(folder.with_name(folder.name + "_REVIEW_REQUIRED"))
     messages.insert(0, f"Package written to {folder}")
     messages += notes
     if unresolved:
         messages.append(f"{len(unresolved)} check(s) still Not Reviewed.")
-    if unresolved or recheck or new_stigs:
+    if unfinished:
         messages.append("Package marked REVIEW_REQUIRED.")
     return folder, all_ok, messages
+
+
+def _release_of(label):
+    """(version, release) of a label like 'V3R6 (01 Apr 2026)'."""
+    m = re.match(r"V(\d+)R(\d+)", label or "")
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
 
 
 def _safe(name):

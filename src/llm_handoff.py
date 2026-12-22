@@ -12,7 +12,7 @@ import json
 import re
 
 import rules as engine
-from redact import redact, redact_prose, redact_regex
+from redact import redact, redact_baseline, redact_prose, redact_regex
 
 FORMAT = "stigtool-conditions-1"
 
@@ -159,7 +159,12 @@ def build_prompt(control, rule, platform, goal="", good="", bad="", samples=None
         for c in today["pass_conditions"] + today["na_conditions"]:  # a baseline or a quoted line may hold a secret
             if mask:
                 is_regex = c.get("how") == "regex" or c.get("check") in ("pattern", "no_pattern")
-                c["text"] = (redact_regex if is_regex else redact)(c.get("text", ""))
+                c["text"] = (redact_regex if is_regex else redact_baseline)(c.get("text", ""))
+                for key in ("section", "only", "exclude"):
+                    if isinstance(c.get(key), list):
+                        c[key] = [redact_regex(x) for x in c[key]]
+                    elif c.get(key):
+                        c[key] = redact_regex(c[key])
         parts.append("THE RULE TODAY (improve it or replace it):\n```json\n"
                      f"{json.dumps(today, indent=1)}\n```")
     elif rule.get("commands"):
@@ -280,6 +285,10 @@ def _condition(raw, n, where, commands, problems):
         c["order"] = "any"
     elif c["check"] != "exact":
         c.pop("order", None)
+    if c["scope"] == "all" and (c["section"].strip() or c["only"].strip() or c["exclude"].strip()):
+        c["scope"] = "every"
+        problems.append(f"{where} {n}: it names a section but not its scope - using 'every' (every such section). "
+                        "Check that.")
     c["ignore_case"] = bool(c["ignore_case"]) and str(c["ignore_case"]).lower() != "false"
     _use_roles(c, n, where, problems)
     if c["scope"] not in engine.SCOPES:
@@ -332,6 +341,7 @@ def parse_answer(text):
             problems.append(f"AI test {n}: needs 'expected' ({', '.join(STATUSES)}) and 'outputs' - left out.")
             continue
         tests.append({"name": str(t.get("name") or f"test {n}"), "expected": t["expected"],
-                      "outputs": {str(k): str(v) for k, v in outputs.items()}})
+                      "outputs": {str(k): "\n".join(map(str, v)) if isinstance(v, list) else str(v)
+                                  for k, v in outputs.items()}})
     return {"commands": commands, **modes, **conds, "tests": tests,
             "explanation": str(data.get("explanation") or "")}, problems

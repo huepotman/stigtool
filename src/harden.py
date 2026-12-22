@@ -445,7 +445,8 @@ def _what_is_missing(conditions, n):
 
 # A site value's name is strict (PLACEHOLDER_RE); anything else that looks like text somebody still has to replace:
 # <ntp_server>, <YOUR KEY, HERE>, {NTP_SERVER}. (<189> is a syslog priority.)
-UNFILLED_RE = re.compile(r"<(?!\d+>)[^<>\n]{1,60}>|\{[^{}\n]{1,60}\}")
+TO_REPLACE_RE = re.compile(r"<[^<>\n]*\b(your|here|insert|replace|enter)\b[^<>\n]*>", re.I)  # in a banner's text
+UNFILLED_RE = re.compile(r"<(?!\d+>)[^<>\n@]{1,60}>|\{[^{}\n]{1,60}\}")
 BANNER_RE = re.compile(r"^\s*banner\s+(?:(?:motd|login|exec|incoming|slip-ppp|prompt-timeout|config-save)\s+)?(\S)", re.I)
 
 
@@ -492,7 +493,8 @@ def fix_problems(rule, fix):
                 out.append(f"'{line.strip()}' is not a line the tool knows. Use {EACH} or "
                            "{each failing section of condition N}")
             elif m:
-                if not any(l[:1] in (" ", "\t") and l.strip() for l in lines[i + 1:i + 2]):
+                if not any(l[:1] in (" ", "\t") and l.strip() for l in
+                           [x for x in lines[i + 1:] if x.strip()][:1]):
                     out.append(f"there are no indented commands under '{line.strip()}'")
                 if m.group(1) and not 0 < int(m.group(1)) <= len(conditions):
                     out.append(f"'{line.strip()}': the rule has {len(conditions)} condition(s)")
@@ -564,6 +566,8 @@ def render(fix_text, failed_sections, placeholder, by_condition=None, rule=None,
                     raise NotComplete("the failing sections are not first-level sections of the running-config (they sit "
                                       "inside another section, or come from another show command), so the tool cannot "
                                       "write the commands that lead to them")
+            if not commands_only(block):
+                raise NotComplete("its commands per section are only comments: make this change by hand")
             for head in heads:
                 out.append(head)
                 out += block
@@ -685,22 +689,52 @@ def unset_values(cmds, values):
                    if name not in (values or {}) and not name.isdigit()})
 
 
-# Commands that decide who can log in to the device, and how.
-ACCESS_RE = re.compile(r"^\s*(no\s+)?(aaa |tacacs|radius|line (vty|con|aux)|access-class|login (local|authentication|block-for|quiet)|ip ssh|ssh |transport "
-                       r"|username |enable (secret|password)|crypto key|feature (tacacs|ssh)|ip tacacs|ip radius"
-                       r"|server-private|authorization |ip http authentication)", re.I)
-# The part of those that can lock people out when something it relies on is missing.
-AAA_RE = re.compile(r"^\s*(no\s+)?(aaa |tacacs|radius|login (authentication|local)|ip tacacs|ip radius|server-private"
-                    r"|authorization |username |enable (secret|password)|access-class |ip http authentication)", re.I)
-# What has to be there before the next one can refer to it.
+# Commands that can lock people out when something they rely on is missing: a device gets all of its login fixes or
+# none. (Timeouts, session limits, accounting, SSH algorithms and password policy cannot, so they stand alone.)
+LOGIN_RE = re.compile(
+    r"^\s*(no\s+)?(aaa (new-model|authentication|authorization|group)|tacacs|radius|login (authentication|local)"
+    r"|ip (tacacs|radius)|server-private|username |enable (secret|password)|access-class |ip http authentication"
+    r"|crypto key |ip ssh version|transport input|feature (tacacs|ssh|telnet))", re.I)
+# The order they have to come in; what takes something away comes last.
 LOGIN_ORDER = [re.compile(p, re.I) for p in (
-    r"^\s*(feature (tacacs|ssh)|(tacacs|radius)[ -]server |ip (tacacs|radius))", r"^\s*aaa group ",
-    r"^\s*(username |enable (secret|password)|crypto key)", r"^\s*aaa (?!new-model)", r"^\s*line ")]
-ACL_RE = re.compile(r"^\s*(?:ip |ipv6 )?access-list (?:standard |extended )?(\S+)", re.I)
+    r"^\s*aaa new-model", r"^\s*(feature |(tacacs|radius)[ -]server |ip (tacacs|radius))", r"^\s*aaa group ",
+    r"^\s*(username |enable (secret|password)|crypto key)", r"^\s*aaa (?!new-model|group|authorization)",
+    r"^\s*(line |ip ssh|ip http|transport input|access-class |login )", r"^\s*aaa authorization", r"^no\s")]
+
+# What commands create, and what refers to it: (kind, pattern with the name). A command that refers to something that
+# does not exist is refused, or worse: a login method without servers, routing neighbours without their key.
+DEFINES = [(kind, re.compile(p, re.I)) for kind, p in (
+    ("access list", r"^(?:(?:ip|ipv6|mac) )?access-list (?:standard |extended )?(\S+)"),
+    ("server group", r"^aaa group server \S+ (\S+)"),
+    ("server list", r"^(tacacs|radius)(?:[ -]server )"),
+    ("server", r"^(?:tacacs|radius) server (\S+)"),
+    ("key chain", r"^key chain (\S+)"),
+    ("class map", r"^class-map (?:type \S+ )?(?:match-(?:any|all) )?(\S+)"),
+    ("policy map", r"^policy-map (?:type (?:control subscriber|\S+) )?(\S+)"),
+    ("login method list", r"^aaa authentication login (\S+)"))]
+USES = [(kind, re.compile(p, re.I)) for kind, p in (
+    ("access list", r"^\s*(?:ipv6 )?access-class (?!in\b|out\b)(\S+)"),
+    ("access list", r"^\s+(?:ip(?:v6)? (?:port )?|mac )access-group (\S+)"),
+    ("access list", r"^\s+ipv6 (?:port )?traffic-filter (\S+)"),
+    ("access list", r"^\s+match access-group (?:name )?(\S+)"),
+    ("access list", r"^ip http access-class (?:ipv4 |ipv6 )?(\S+)"),
+    ("access list", r"^ntp access-group (?:ipv[46] )?(?:peer|serve|serve-only|query-only) (\S+)"),
+    ("access list", r"^snmp-server community \S+ (?:view \S+ )?(?:ro|rw) (?:ipv6 )?(\S+)"),
+    ("access list", r"^snmp-server group .* access (?:ipv6 )?(\S+)"),
+    ("server group", r"^\s*aaa (?:authentication|authorization|accounting) .*?\bgroup (?!tacacs\+|radius\b|ldap\b)(\S+)"),
+    ("server list", r"^\s*aaa (?:authentication|authorization|accounting) .*?\bgroup (tacacs|radius)\b"),
+    ("server", r"^\s+server name (\S+)"),
+    ("key chain", r"\bkey-chain (?:eigrp \d+ )?(\S+)"),
+    ("class map", r"^\s+class (?:type \S+ )?(?!class-default\b|type\b)([^\s\d]\S*)\s*$"),
+    ("policy map", r"^\s+service-policy (?:type (?:control subscriber|\S+) )?(?:input |output )?(\S+)"),
+    ("login method list", r"^\s+login authentication (?!default\b)(\S+)"))]
+BUILT_IN_RE = re.compile(r"^(system-|copp-|default)", re.I)
 SNOOP_RE, ARP_RE = re.compile(r"^ip dhcp snooping(\s+vlan\b.*)?\s*$", re.I), re.compile(r"^ip arp inspection vlan\b", re.I)
 SNOOP_TRUST_RE = re.compile(r"^\s+ip dhcp snooping trust\b", re.I | re.M)
 ARP_TRUST_RE = re.compile(r"^\s+ip arp inspection trust\b", re.I | re.M)
-SUBMODE_RE = re.compile(r"^(interface|line|router|vlan \d|vrf|ip vrf|ip access-list|ipv6 access-list|aaa group|tacacs server"
+SNOOP_VLAN_RE = re.compile(r"^ip dhcp snooping vlan\b", re.I | re.M)
+NEEDS_SNOOPING_RE = re.compile(r"^(ip arp inspection vlan|\s+ip verify source)\b", re.I)
+SUBMODE_RE = re.compile(r"^(interface|line|router|vlan [\d,-]+|vrf|ip vrf|ip access-list|ipv6 access-list|aaa group|tacacs server"
                         r"|radius server|class-map|policy-map|route-map|control-plane|key chain|archive|crypto pki"
                         r"|flow|template|monitor session)\b", re.I)
 
@@ -710,11 +744,19 @@ def _same_mode_after(cmds):
     return not any(l[:1] in (" ", "\t") or SUBMODE_RE.match(l) for l in commands_only(cmds))
 
 
+def _names(patterns, lines):
+    """{(kind, name)} that these commands create or refer to."""
+    return {(kind, m.group(1).lower() if kind == "server list" else m.group(1)) for l in lines for kind, rx in patterns for m in [rx.search(l)] if m
+            and not l.lstrip().lower().startswith("no ")}
+
+
 class _Script:
     """The fixes collected for one script pair (a device or a group), and what had to be left out."""
 
-    def __init__(self, values, config=""):
-        """config: the device's running-config from the run, to see what it already has."""
+    def __init__(self, values, config="", ip=""):
+        """config: the device's running-config from the run, to see what it already has. ip: its own address."""
+        self.config_lines, self.moved = config.splitlines(), []
+        self.ip = next(iter(re.findall(r"\d+\.\d+\.\d+\.\d+", ip or "")), "")
         self.values, self.config, self.items, self.left_out, self.unknown = values or {}, config, [], [], []
         self.used = set()  # the site values filled in
 
@@ -743,6 +785,9 @@ class _Script:
         """Put the site values in, and make sure nothing is left that somebody still has to replace."""
         out = []
         for line, delim in banner_lines(lines):
+            if not delim and line.lstrip().startswith("!"):
+                out.append(line)
+                continue
             names = [n for n in placeholders_in(line) if n in self.values]
             for n in names:
                 value = self.values[n]
@@ -752,11 +797,14 @@ class _Script:
                     raise NotComplete(f"the text of <{n}> contains {delim}, the character that ends this banner. Use "
                                       "another end character in the fix commands")
             new = fill_values([line], {n: self.values[n] for n in names}) if names else [line]
-            if not delim and not line.lstrip().startswith("!"):
-                for l in new:
-                    m = UNFILLED_RE.search(l)
-                    if m:
-                        raise NotComplete(f"it still contains text to replace: {m.group(0)}")
+            for l in new:
+                m = (TO_REPLACE_RE if delim else UNFILLED_RE).search(l)
+                if m:
+                    raise NotComplete(f"it still contains text to replace: {m.group(0)}")
+                odd = "" if delim else next((c for c in l if ord(c) > 126 or c == "?"), "")
+                if odd:
+                    raise NotComplete(f"a command contains the character {odd!r}, which a device does not take from a "
+                                      f"script (often from copying out of a document): {l.strip()[:80]}")
             out += new
             self.used.update(names)
         banner_lines(out)
@@ -766,74 +814,129 @@ class _Script:
         self.items.remove(item)
         self.leave_out(item[0], reason, [l for part in item[1].values() for l in part])
 
+    @staticmethod
+    def _lines(item):
+        return commands_only([l for part in item[1].values() for l in part])
+
     def finish(self):
         """Look at the fixes of the device together: what relies on something that was left out goes too, and what
-        others rely on comes first."""
-        # Access lists that are missing now
-        lost = {}
-        for x in self.left_out:
-            for m in filter(None, map(ACL_RE.match, commands_only(x["commands"]))):
-                if not re.search(rf"^(ip |ipv6 )?access-list (standard |extended )?{re.escape(m.group(1))}\b",
-                                 self.config, re.M):
-                    lost[m.group(1)] = x["heading"].split(":")[0]
+        others rely on comes first. Taking one out can leave another without what it needs, so this repeats."""
+        self._protect_management()
+        while self._missing_names() or self._login_gaps() or self._unsafe_protections():
+            pass
+        self._put_in_order()
+
+    def _protect_management(self):
+        """Never shut or re-address the interface the device is reached through."""
+        if not self.ip:
+            return
+        own, current = set(), ""
+        for l in self.config_lines:
+            if l[:1] not in (" ", "\t"):
+                current = l.strip().lower()
+            elif re.match(rf"\s+ip address {re.escape(self.ip)}\b", l):
+                own.add(current)
         for item in list(self.items):
-            for l in commands_only([l for part in item[1].values() for l in part]):
-                name = next((n for n in lost if n in l.split() and not ACL_RE.match(l)), None)
-                if name:
-                    self._take_out(item, f"it uses the access list {name}, whose fix ({lost[name]}) had to be left out")
+            current = ""
+            for l in self._lines(item):
+                if l[:1] not in (" ", "\t"):
+                    current = l.strip().lower()
+                if (current in own and re.match(r"\s+(shutdown|no ip address|ip address|vrf forwarding|vrf member)\b", l)) or (
+                        l[:1] not in (" ", "\t") and current.startswith("no ") and current[3:] in own):
+                    self._take_out(item, f"it shuts or re-addresses the interface with the device's own address {self.ip}")
                     break
-        # Logging in: a fix nobody reviewed yet, or whose check could not be done, only holds back the ones that
-        # can lock people out.
-        for rx, blocked in ((ACCESS_RE, [x for x in self.left_out if x["reason"] not in (NOT_REVIEWED, NOTHING_FAILED)]),
-                            (AAA_RE, list(self.left_out) + self.unknown)):
-            def access(cmds):
-                return any(rx.match(c) for c in commands_only(cmds))
 
-            blocked = [x for x in blocked if access(x["commands"])]
-            for item in list(self.items) if blocked else []:
-                if access([l for part in item[1].values() for l in part]):
-                    self._take_out(item, "it changes how people log in, and another login fix is not in the script ("
-                                   + blocked[0]["heading"].split(":")[0] + ": " + blocked[0]["reason"][:90]
-                                   + "). Applied without it, it could lock you out")
-        self._protections_last()
-        self._login_in_order()
+    def _missing_names(self):
+        have = _names(DEFINES, self.config_lines) | {n for i in self.items for n in _names(DEFINES, self._lines(i))}
+        lost = {n: x["heading"].split(":")[0] for x in self.left_out
+                for n in _names(DEFINES, fill_values(commands_only(x["commands"]), self.values))}
+        for item in self.items:
+            for kind, name in sorted(_names(USES, self._lines(item)) - have):
+                if BUILT_IN_RE.match(name) or not (self.config or (kind, name) in lost):
+                    continue  # a baseline does not know what the devices have
+                what = f"the {kind} {name}" if kind != "server list" else f"a {name} server"
+                self._take_out(item, f"it uses {what}, " + (
+                    f"whose fix ({lost[kind, name]}) had to be left out" if (kind, name) in lost else
+                    "which is neither on the device nor in the script"))
+                return True
+        return False
 
-    def _protections_last(self):
-        """DHCP snooping and ARP inspection are switched on after every trust line, in the same file - and only when
-        there is a trusted port."""
-        def lines(item):
-            return commands_only([l for part in item[1].values() for l in part])
+    def _login_gaps(self):
+        blocked = next((x for x in self.left_out + self.unknown if x["reason"] != EXPECTED and any(
+            LOGIN_RE.match(c) for c in commands_only(x["commands"]))), None)
+        logins = [i for i in self.items if any(LOGIN_RE.match(l) for l in self._lines(i))] if blocked else []
+        for item in logins:
+            self._take_out(item, "it changes how people log in, and another login fix is not in the script ("
+                           + blocked["heading"].split(":")[0] + ": " + blocked["reason"][:90]
+                           + "). Applied without it, it could lock you out")
+        return bool(logins)
 
+    def _unsafe_protections(self):
+        """DHCP snooping and ARP inspection only with a trusted port, and what relies on snooping only with snooping."""
         for enable, trust, what in ((SNOOP_RE, SNOOP_TRUST_RE, "DHCP snooping"), (ARP_RE, ARP_TRUST_RE, "ARP inspection")):
-            if trust.search(self.config) or any(trust.match(l) for i in self.items for l in lines(i)):
+            gap = next((x for x in self.left_out + self.unknown if any(trust.match(l) for l in commands_only(x["commands"]))
+                        and not any(enable.match(l) for l in commands_only(x["commands"]))), None)
+            known = trust.search(self.config) or any(trust.match(l) for i in self.items for l in self._lines(i))
+            if known and not gap:
                 continue
-            for item in list(self.items):
-                if any(enable.match(l) for l in lines(item)):
-                    self._take_out(item, f"it switches on {what}, and no port is known to be trusted: traffic through the "
-                                   "uplinks would be dropped. Label the uplinks and add the trust commands first")
-        order = []
-        for heading, parts in self.items:
-            ls = lines((heading, parts))
-            on = 2 if any(ARP_RE.match(l) for l in ls) else 1 if any(SNOOP_RE.match(l) for l in ls) else 0
-            if on or any(SNOOP_TRUST_RE.match(l) or ARP_TRUST_RE.match(l) for l in ls):
-                parts = {"low": [], "high": parts.get("low", []) + parts.get("high", [])}
-            order.append((on, (heading, parts)))
-        self.items = [x for _, x in sorted(order, key=lambda o: o[0])]
+            for item in self.items:
+                if any(enable.match(l) for l in self._lines(item)):
+                    self._take_out(item, f"it switches on {what}, and " + (
+                        f"the fix that trusts the uplinks ({gap['heading'].split(':')[0]}) is not in the script" if gap else
+                        "no port is known to be trusted") + ": traffic through the uplinks could be dropped. Label the "
+                        "uplinks and get the trust commands in first")
+                    return True
+        if not SNOOP_VLAN_RE.search(self.config) and not any(SNOOP_VLAN_RE.match(l) for i in self.items
+                                                             for l in self._lines(i)):
+            for item in self.items:
+                if any(NEEDS_SNOOPING_RE.match(l) for l in self._lines(item)):
+                    self._take_out(item, "it relies on DHCP snooping, which is neither on the device nor in the script: "
+                                   "every client with a DHCP address would be cut off")
+                    return True
+        return False
 
-    def _login_in_order(self):
-        def rank(item):
-            ls = commands_only([l for part in item[1].values() for l in part])
-            return max((n for n, rx in enumerate(LOGIN_ORDER, 1) for l in ls if rx.match(l)), default=0)
+    def _put_in_order(self):
+        """What creates something comes before what uses it, in the same file or in the IMPACTFUL one (applied last)."""
+        lines = [self._lines(i) for i in self.items]
+        defines, uses = [_names(DEFINES, l) for l in lines], [_names(USES, l) for l in lines]
 
-        ranked = [(rank(i), i) for i in self.items]
-        logins = [(h, {"low": [], "high": p.get("low", []) + p.get("high", [])} if any(
-            AAA_RE.match(l) for l in commands_only(p.get("low", []))) else p) for r, (h, p) in
-                  sorted((x for x in ranked if x[0]), key=lambda x: x[0])]
-        everything = [l for _, p in logins for l in commands_only(p["low"] + p["high"])]
-        if logins and any(l.strip() == "aaa new-model" for l in everything) and everything[0].strip() != "aaa new-model":
-            h, p = logins[0]  # the group and server commands do not exist before this one
-            logins[0] = (h, {**p, "high": ["aaa new-model"] + p["high"]})
-        self.items = [i for r, i in ranked if not r] + logins
+        def protection(ls):
+            return (3 if any(NEEDS_SNOOPING_RE.match(l) for l in ls) else 2 if any(SNOOP_RE.match(l) for l in ls)
+                    else 1 if any(SNOOP_TRUST_RE.match(l) or ARP_TRUST_RE.match(l) for l in ls) else 0)
+
+        def login(ls):
+            ranks = [next((n for n, rx in reversed(list(enumerate(LOGIN_ORDER, 1))) if rx.match(l)), 0) for l in ls]
+            return max(ranks, default=0) if any(LOGIN_RE.match(l) for l in ls) else 0
+
+        shield, rank, n = [protection(l) for l in lines], [login(l) for l in lines], range(len(lines))
+        before = {b: {a for a in n if a != b and ((defines[a] - defines[b]) & uses[b] or 0 < shield[a] < shield[b])}
+                  for b in n}
+        high = {i for i in n if shield[i] or rank[i]}
+        while True:
+            more = {b for b in n if b not in high and any(a in high or commands_only(self.items[a][1]["high"])
+                                                         for a in before[b])}
+            if not more:
+                break
+            high |= more
+        order, left = [], set(n)
+        while left:
+            ready = [i for i in left if not before[i] & left] or list(left)  # two that need each other: as they come
+            nxt = min(ready, key=lambda i: (rank[i], i))
+            order.append(nxt)
+            left.remove(nxt)
+        items = []
+        for i in order:
+            heading, parts = self.items[i]
+            if i in high and commands_only(parts["low"]):
+                self.moved.append(heading.split(":")[0])
+                parts = {"low": [], "high": parts["low"] + parts["high"]}
+            items.append((heading, parts))
+        logins = [i for i in order if rank[i]]
+        everything = [l for i in logins for l in lines[i]]
+        if any(l.strip() == "aaa new-model" for l in everything) and everything[0].strip() != "aaa new-model":
+            k = order.index(logins[0])  # the group and server commands do not exist before this one
+            items[k] = (items[k][0], {**items[k][1], "high": ["aaa new-model"] + items[k][1]["high"]})
+        self.items = items
 
     def impact(self, name):
         return [(h, b[name]) for h, b in self.items if b.get(name)]
@@ -848,7 +951,7 @@ def _left_out_note(left_out):
     return out
 
 
-def _script(impact, title, items, source, left_out=(), used=()):
+def _script(impact, title, items, source, left_out=(), used=(), moved=()):
     """items: [(heading, [command lines])] -> full script text, or None if empty."""
     items = [(h, cmds) for h, cmds in items if any(c.strip() for c in cmds)]
     if not items:
@@ -872,6 +975,9 @@ def _script(impact, title, items, source, left_out=(), used=()):
                  "! keep a second session open until a NEW login works, and do not save until everything is verified."]
     if used:
         head += ["!", "! Filled in from the team's site values: " + ", ".join(sorted(used))]
+    if moved:
+        head += ["!", "! Low-impact fixes that are in the IMPACTFUL script, because they change logins or need something "
+                 "from it:"] + [f"!   {h}" for h in moved]
     head += _left_out_note(left_out)
     text = "\n".join(head + ["!", "configure terminal"] + body +
                      ["!", "end", "! Verify the device, then save: copy running-config startup-config", ""])
@@ -880,7 +986,7 @@ def _script(impact, title, items, source, left_out=(), used=()):
 
 def _heading(stig_short, control_like):
     return (f"{stig_short} {control_like['vuln_id']} ({control_like['rule_ver']}): "
-            f"{control_like['title'][:90]}")
+            + " ".join(control_like["title"].split())[:90])
 
 
 def _write(folder, name, text):
@@ -899,7 +1005,7 @@ def _write_scripts(folder, name, script, title, source):
     written = []
     for impact, suffix in (("low", "LOW_IMPACT"), ("high", "IMPACTFUL")):
         text, n = _script(impact, title, script.impact(impact), source, script.left_out,
-                          script.used)
+                          script.used, script.moved)
         if text:
             written.append((_write(folder, f"{name}_{suffix}.txt", text), n))
     if script.left_out:
@@ -927,7 +1033,7 @@ def generate_baseline(group, rules_db, index, include_drafts=True, values=None):
             script.leave_out(heading, NOT_REVIEWED, _raw(rule))
             continue
         if rule.get("expected_open"):
-            script.leave_out(heading, "the rule marks this finding as intentional", _raw(rule))
+            script.leave_out(heading, EXPECTED, _raw(rule))
             continue
         fix = rule["fix"]
         per_port = any(EACH_RE.match(l.strip()) for v in fix.values() for l in (v or "").splitlines())
@@ -954,6 +1060,7 @@ def _raw(rule):
 
 
 NOTHING_FAILED = "none of its fix commands is for what failed here"
+EXPECTED = "the rule marks this finding as intentional"
 NOT_REVIEWED = "its fix commands are not reviewed (Set up and rules > Fix commands)"
 
 
@@ -975,24 +1082,25 @@ def generate_from_run(run, group_id, rules_db, values=None):
     """
     results = run["results"][group_id]
     configs = {d["host"]: "\n".join(ev["text"] for cmd, ev in d["outputs"].items() if ev["status"] == "ok"
-                                     and re.match(r"sh\S*\s+run", cmd, re.I)) for d in run["devices"]}
-    scripts = {h: _Script(values, configs.get(h, "")) for h in results["devices"]}
+                                     and re.match(r"sh\S*\s+run\S*(\s+all)?\s*$", cmd, re.I)) for d in run["devices"]}
+    addresses = {d["host"]: d.get("ip") for d in run["devices"]}
+    scripts = {h: _Script(values, configs.get(h, ""), addresses.get(h)) for h in results["devices"]}
     rules_by_id = {r["id"]: r for r in rules_db["rules"]}
     for c in results["controls"].values():
         rule = rules_by_id.get(c["rule_id"])
         if c["rule_id"] and not rule:
             rule = {"id": c["rule_id"], "state": "deleted", "fix": {}}
-        if not rule or not (has_fix(rule) or rule["state"] == "deleted") or assess.is_expected_open(c) or c.get("final") in (
+        if not rule or not (has_fix(rule) or rule["state"] == "deleted") or c.get("final") in (
                 "not_applicable", "not_a_finding"):
             continue
         heading = _heading(c["family"], c)
-        reason = (f"its rule was {rule['state']} after this assessment"
+        reason = (EXPECTED if assess.is_expected_open(c) else f"its rule was {rule['state']} after this assessment"
                   if rule.get("state", "active") in ("deleted", "retired") else NOT_REVIEWED if fix_status(rule) != "reviewed" else
                   "the rule was changed after this assessment, so the ports found then may be the wrong ones: click "
                   "'Re-run now' on the Assessment tab first" if rule.get("version", 1) != c.get("rule_version") else "")
         for host, r in c["per_device"].items():
             script = scripts[host]
-            if r["status"] == "not_reviewed" and reason != NOT_REVIEWED:
+            if r["status"] == "not_reviewed" and reason != EXPECTED:
                 script.unknown.append({"heading": heading, "reason": "the check could not be done on this device",
                                        "commands": _raw(rule)})
             if r["status"] != "open":

@@ -403,7 +403,7 @@ class TeamStoreTests(StoreCase):
         other = Path(tempfile.mkdtemp())
         try:
             store.use_root(other)
-            self.assertEqual(store.import_rules(out), {"added": 1, "skipped": 0, "manual_added": 1})
+            self.assertEqual(store.import_rules(out), {"added": 1, "skipped": 0, "manual_added": 1, "second_rules": []})
             self.assertEqual(store.import_rules(out)["skipped"], 1)
             got = store.load_rules()
             self.assertEqual(got["rules"][0]["commands"], ["show run"])

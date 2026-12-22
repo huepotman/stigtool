@@ -406,6 +406,193 @@ class Reviewing(GuiCase):
         tab.save(reviewed=True)
         self.assertEqual(self.said[-1][0], "showerror")
 
+    # -- second review round
+    def test_a_run_that_cannot_be_saved_leaves_the_old_one(self):
+        before = self.app.run["id"]
+        self.choose("Start a new run")
+        with mock.patch.object(store, "save_run", side_effect=OSError("disk full")):
+            self.feed(output(["LAB-7"]), "x.txt")
+        self.assertEqual(self.app.run["id"], before)
+        self.assertIn("disk full", self.said[-1][2])
+        self.assertEqual(len(self.tab.dev_tree.get_children()), 2)
+
+    def test_a_teammates_comment_is_brought_over_too(self):
+        key, other = self.open_key, store.load_run(store.list_runs()[0])
+        c = other["results"]["LAB"]["controls"][key]
+        store.save_decisions(other["id"], "LAB", {key: assess.decision(c, "open", "theirs")}, {key: c.get("token")})
+        self.choose("Start a new run and bring")
+        self.feed(output(["LAB-1", "LAB-2"]), "next.txt")
+        self.assertEqual(self.controls()[key]["reviewer_comment"], "theirs")
+
+    def test_undo_does_not_bring_back_another_text(self):
+        gui.text_set(self.tab.comment, "one")
+        gui.text_set(self.tab.comment, "two")
+        try:
+            self.tab.comment.edit_undo()
+        except gui.tk.TclError:
+            pass  # nothing to undo
+        self.assertEqual(gui.text_get(self.tab.comment).strip(), "two")
+
+    def test_a_result_for_several_rows_is_not_kept_when_a_rule_changed(self):
+        self.tab.filter_var.set("Everything")
+        self.tab.show_results()
+        self.select(self.open_key, self.open_key2)
+        self.comment("both open")
+        self.tab.final_var.set("Open")
+        self.select(self.pass_key)
+        store.modify_rule(self.ids[1], lambda r: r["pass_logic"]["conditions"][0].update(text="hostname"))
+        self.app.load_data()
+        self.tab.reevaluate()
+        self.select(self.open_key, self.open_key2)
+        self.assertEqual(self.tab.final_var.get(), self.tab.KEEP)
+        self.assertEqual(gui.text_get(self.tab.comment).strip(), "both open")
+
+    def test_not_applied_text_can_be_found_and_does_not_linger(self):
+        self.tab.filter_var.set("Everything")
+        self.tab.show_results()
+        self.select(self.open_key, self.open_key2)
+        self.comment("for these two")
+        self.select(self.pass_key)
+        self.tab.filter_var.set("Typed but not applied")
+        self.tab.show_results()
+        self.assertEqual(set(self.tab.res_tree.get_children()), {self.open_key, self.open_key2})
+        for key in (self.open_key, self.open_key2):  # each applied by itself
+            self.select(key)
+            self.comment("single")
+            self.tab.apply()
+        self.assertEqual(self.tab.unapplied_count(), 0)
+
+    def test_after_no_the_teammates_decision_is_shown(self):
+        key, other = self.open_key, store.load_run(store.list_runs()[0])
+        c = other["results"]["LAB"]["controls"][key]
+        self.select(key)
+        self.comment("mine")
+        store.save_decisions(other["id"], "LAB", {key: assess.decision(c, "open", "theirs")}, {key: c.get("token")})
+        self.answers["Decided by someone else"] = False
+        self.tab.apply()
+        self.assertEqual(self.controls()[key]["reviewer_comment"], "theirs")
+        self.assertEqual(gui.text_get(self.tab.comment).strip(), "mine")
+
+    def test_one_group_that_fails_does_not_hide_the_others(self):
+        store.save_group({"id": "TWO", "description": "", "patterns": ["TWO-*"], "stigs": [NDM], "rule_choices": {}})
+        self.app.reload()
+        self.choose("Start a new run")
+        self.feed(output(["LAB-1", "TWO-1"]), "two.txt")
+        self.tab.reviewer.set("Test Reviewer")
+        real = assess.write_package
+
+        def write(run, group, *a, **k):
+            if (group if isinstance(group, str) else group["id"]) == "LAB":
+                raise OSError("file is open")
+            return real(run, group, *a, **k)
+        with mock.patch.object(assess, "write_package", write):
+            self.tab.write(True)
+        self.app.update()
+        text = "\n".join(str(m) for _, _, m in self.said)
+        self.assertIn("LAB: NOT WRITTEN - file is open", text)
+        self.assertIn("1 other package(s) were written", text)
+
+    def test_a_site_value_that_exists_is_not_emptied(self):
+        store.set_site_value("NTP_1", "192.0.2.10")
+        self.patch(gui.simpledialog, "askstring", lambda *a, **k: "ntp_1")
+        self.on_dialog = lambda d: (d.new(), d.update())
+        gui.SiteValuesDialog(self.app)
+        self.assertEqual(store.load_settings()["site_values"]["NTP_1"], "192.0.2.10")
+
+    def test_a_deleted_rules_fix_is_not_lost_silently(self):
+        tab, rid = self.app.fixes, self.ids[0]
+        gui.harden.save_fix(rid, {"low": "ntp server 192.0.2.1", "high": ""}, False)
+        self.app.reload()
+        tab.show_var.set(tab.SHOW[2])
+        tab.used_only.set(False)
+        tab.refresh()
+        tab.tree.selection_set(rid)
+        self.app.update()
+        gui.text_set(tab.fix_low, "ntp server 192.0.2.3")
+        store.rule_path(rid).unlink()
+        tab.save(reviewed=False)
+        self.assertIn("Rule deleted", [t for _, t, _ in self.said])
+        self.assertIn("192.0.2.3", self.app.clipboard_get())
+
+    def editor(self, rule=True, n=0):
+        r = self.app.rule_by_id(self.ids[n]) if rule else None
+        vuln = r["vuln_id"] if r else NDM_CONTROLS[5]["vuln"]
+        ed = gui.RuleEditor(self.app, NDM, self.app.index[NDM]["controls"][vuln], r, lambda *a: None)
+        self.app.update()
+        return ed
+
+    def test_closing_the_editor_asks_about_typed_text(self):
+        self.answers["Close"] = False
+        ed = self.editor(rule=False)
+        gui.text_set(ed.sample_text, "hostname X")
+        ed.cancel()
+        self.assertTrue(ed.winfo_exists())
+        gui.text_set(ed.cmd_text, "show version\nshow clock")  # two commands at once: the sample goes to the first
+        ed.commands_changed()
+        self.assertEqual(ed.sample.get("show version", "").strip(), "hostname X")
+        ed.close()
+
+        ed = self.editor()
+        ai = gui.AiHandoffDialog(ed)
+        gui.text_set(ai.reply, "an answer")
+        ai.close()
+        self.assertTrue(ai.winfo_exists())
+        ed.cancel()
+        self.assertTrue(ed.winfo_exists())
+        self.answers["Save"] = False
+        saved = store.load_json(store.rule_path(self.ids[0]), None)
+        ed.save()
+        self.assertEqual(store.load_json(store.rule_path(self.ids[0]), None), saved)
+        ed.close()
+
+    def test_an_untouched_editor_closes_without_asking(self):
+        for rule in (True, False):
+            self.said.clear()
+            ed = self.editor(rule)
+            ed.cancel()
+            self.assertFalse(ed.winfo_exists())
+            self.assertEqual(self.said, [])
+
+    def test_escape_asks_before_dropping_a_changed_condition(self):
+        self.answers["Condition"] = False
+        left = []
+
+        def change(d):
+            d.cancel() if self.quiet else (next(iter(d.v.values())).set("other"), d.cancel())
+            left.append(bool(d.winfo_exists()))
+        self.on_dialog = change
+        for self.quiet in (True, False):
+            gui.ConditionDialog(self.app, ["show running-config"], condition(check="has", text="a"))
+        self.assertEqual(left, [False, True])
+
+    def test_changed_check_banner_fits_and_mark_reviewed_is_no_edit(self):
+        store.modify_rule(self.ids[0], lambda r: r.update(check_hash="old"))
+        self.app.reload()
+        for size in ((1280, 720), (1093, 614)):
+            self.size = size
+            ed = self.editor()
+            ed.state("normal")
+            ed.maxsize(4000, 4000)
+            ed.geometry(f"{size[0] - 16}x{size[1] - 80}+0+0")
+            ed.update()
+            self.buttons_in_view(ed)
+            line = ed.tk.call("font", "metrics", ed.sample_text.cget("font"), "-linespace")
+            self.assertGreaterEqual(ed.sample_text.winfo_height() // line, 8, size)
+            if size == (1280, 720):
+                ed.close()
+        ed._mark_reviewed()
+        self.said.clear()
+        ed.cancel()
+        self.assertEqual(self.said, [])
+
+    def test_only_one_extra_part_on_a_short_screen(self):
+        self.tab.open_setup.set(True)
+        self.tab.open_one(self.tab.open_devices)
+        self.tab.open_devices.set(True)
+        self.tab.open_one(self.tab.open_setup)
+        self.assertFalse(self.tab.open_setup.get())
+        self.assertFalse(self.tab.step2.winfo_manager())
+
 
 class Starting(GuiCase):
     def test_damaged_newest_run_is_skipped(self):

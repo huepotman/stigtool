@@ -16,7 +16,8 @@ edit history removed.
 - Import your checklists (*Set up and rules > Checklists*) and the rules attach to them by STIG and Vuln ID.
 - Use the **Rules** menu, **Export rules...** / **Import rules...**, to move rules between sites or teams. Import only
   adds rules that do not exist yet; it never overwrites. When the file holds *active* rules, it asks whether to keep
-  them active or bring them in as drafts. Exports mask passwords, keys and communities in the test samples; hostnames,
+  them active or bring them in as drafts. An active rule for a check that already has an active rule here always comes
+  in as a draft, and is named in the message. Exports mask passwords, keys and communities in the test samples; hostnames,
   IP addresses and descriptions stay, so look through a file before it leaves your organisation.
 - To refresh the shipped library, **Export rules...** to `rules/stigtool_rules.json`.
 
@@ -61,7 +62,8 @@ The **Assessment** tab is one page with four steps, top to bottom:
    collection script**. Paste it into SolarWinds *Execute Command
    Script*, and save the output as a text file in `input/`. Do not remove the `! CMD:` lines or the last line
    (`! STIGTOOL END OF SCRIPT`): that line is how the tool knows a device's output was not cut off. **Copy the script
-   again after updating the tool**; output from an older script is still accepted, with a warning.
+   again after updating the tool**; output from an older script is still accepted, with a warning. (The end line is
+   there twice on purpose. A device that did not get to it has its last command marked incomplete, never as a pass.)
    *Assessment > Show the last collection script* shows it again, with how many controls each STIG has automated.
 2. **Import:** click **Import SolarWinds output...** and check each device landed in the right group. With many
    devices, use **Find** and **Show** (*Not in a group yet*, *Collection failed or invalid*, or one group), click
@@ -70,7 +72,8 @@ The **Assessment** tab is one page with four steps, top to bottom:
    start a **new run**, start a new run and **bring over the review comments** (each has to be confirmed), or **add to
    the current run** - for devices that failed the first time; the review decisions stay.
 3. **Review:** the tool *recommends* a result for each check. The list opens on **Needs your decision**: Open and
-   Not Reviewed results nobody has looked at yet. Choose *Show: Everything* to see all of them. For each one, type
+   Not Reviewed results nobody has looked at yet. Choose *Show: Everything* to see all of them, or *Typed but not
+   applied* to find comments you still have to Apply. For each one, type
    why in **Reviewer comment** and click **Apply** (the list then moves on to the next one). On a small screen, steps 1-2
    and the device list are folded away once results are loaded; the buttons at the top right bring them back.
    With several results selected, *Keep each one's result* is preset: Apply then only writes the comment.
@@ -120,7 +123,12 @@ Importing a file that is not SolarWinds output is refused and leaves the current
    paste or copy from the sample. The result lists every line that is missing and every line that is extra. Order does
    not matter unless you tick it. Start a line with `re:` to give a pattern for a line that differs per device, e.g.
    `re:description .*`. The pattern has to fit the whole line and stands for one line; `re*:` stands for any number of
-   lines, also none. To check a number of neighbors, use *has a number of matching lines* instead.
+   lines, also none. Counters and clocks in `show` output (hit counts, *Load for five secs*, *Time source*) are not
+   compared. To check a number of neighbors, use *has a number of matching lines* instead.
+
+   **Number checks** (*a number at most / at least N*) use the number that follows your text. With *matches regex*, put
+   brackets around the number you mean: `timeout (\d+)`. A number in front of the text only counts when it is the only one
+   on the line, and never when it is part of an IP address or interface name. With no such number, the check does not pass.
 
    **Try drafts on real output** (Rules menu; the button on the Rules tab only shows while there are drafts)
    turns the starter drafts into tested, active rules, all in one window:
@@ -341,9 +349,13 @@ and `..._IMPACTFUL.txt`, so the safe changes can go out on their own. There are 
   lines always come first, in the same script);
 - login changes (AAA, users, SSH, vty): all of a device's login fixes go in together, or none do. They are written in the
   order they depend on each other;
-- it uses an access list whose own fix was left out;
+- it uses something that is not there: an access list, server group, server, key chain, class map, policy map or login
+  method list that neither the device's config nor the same scripts define;
 - a banner without its end character, or a site value that contains that character;
 - the failing part sits inside another section (e.g. an address family under `router bgp`): make that change by hand.
+
+Inside a script, a fix that defines something comes before the fix that uses it. A low-impact fix that
+relies on an impactful one (or on the login changes) moves to the IMPACTFUL script; its top lists what was moved.
 
 Scripts from a run change the ports as they were when the output was collected. The tool asks before using output that
 is a week old or older.
@@ -424,6 +436,7 @@ for information.
 Back up `data/` to keep your rules and groups.
 
 The tests need no extra files. The ones for the windows need a screen; on Linux without one, use
-`xvfb-run python3 -m unittest discover tests`. They open every dialog at several screen sizes and display scalings and
+`xvfb-run python3 -m unittest discover tests`. `test_gui_walk.py` uses every button, menu entry, list and field of
+every window, with *Yes* and with *No* to each question; that takes a few minutes. The others open every dialog at several screen sizes and display scalings and
 check that its buttons can be seen, so run them after changing a dialog. Size new windows with `size_window` /
 `show_modal` and put their buttons down with `pin_bottom` (in `src/gui.py`).

@@ -35,8 +35,8 @@ HAS_END = "! end_marker: yes"
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()][A-Z0-9]|\x1b[=>]")
 # "--More--" and whatever the device sent to wipe it off the line again. The next line's own indentation stays.
-MORE_RE = re.compile(r" ?<?--+ ?More ?--+>?(?: ?\x08+ *\x08*| ?\r(?: *\r)?| {9}| (?= {0,3}\S))?", re.I)
-MORE_LINE_RE = re.compile(r"^[ \t]*<?--+ ?More ?--+>?[ \t\x08\r]*\n", re.I | re.M)
+MORE_RE = re.compile(r" ?<?--+ ?More ?--+>?(?: ?\(\d+%\))?(?: ?\x08+(?: +\x08+)?| ?\r(?: *\r)?| {9}| (?= {0,3}\S))?", re.I)
+MORE_LINE_RE = re.compile(r"^[ \t]*<?--+ ?More ?--+>?(?: ?\(\d+%\))?[ \t\x08\r]*\n", re.I | re.M)
 CONTROL_RE = re.compile(r"[\x00-\x07\x08\x0b\x0c\x0e-\x1f\x7f]")
 LOST_RE = re.compile(r"^\s*(ERROR ?:|% ?Connection (timed out|refused|reset|closed)|Connection (to \S+ )?"
                      r"(refused|timed out|time-?out|closed|reset|lost)|(Request|Session|Command) timed out"
@@ -72,7 +72,7 @@ def build_script(command_sources, groups):
         out.append(f"! CMD: {cmd}")
         out.append(cmd)
         out.append("")
-    out += [END_MARKER, ""]
+    out += [END_MARKER, END_MARKER, ""]  # twice: some setups do not send the very last line back
     return "\n".join(out), script_id
 
 
@@ -277,6 +277,14 @@ def parse_output(text, expected_commands=None):
             if any(_marker(l).startswith("! CMD:") for l in lines):
                 warnings.append("Command output with no 'HOSTNAME (IP):' line above it was left out. It starts: "
                                 + lines[0].strip()[:60])
+            elif devices and devices[-1]["_ended"] is None and devices[-1]["_last"] and (
+                    CONFIG_LINE_RE.search("\n".join(lines))):
+                # A line of underscores inside the output (a banner) looked like the end of the device
+                before = devices[-1]
+                last = before["outputs"][before["_last"]]
+                if last["status"] == "ok":
+                    last.update(status="incomplete", problem="the output goes on after a line of underscores (a "
+                                "banner?): collect it again with a newly generated script")
             continue
         device = _parse_device(m.groupdict(), lines[1:], expected_commands)
         key = device["host"].lower()
@@ -295,17 +303,12 @@ def parse_output(text, expected_commands=None):
             seen[key] = len(devices)
             devices.append(device)
 
-    marked = [d for d in devices if d["_ended"] is not None]
-    none_ended = marked and not any(d["_ended"] for d in marked)
-    if none_ended:
-        warnings.append("No device sent back the script's last line, so a session that was cut off in its last "
-                        "command cannot be recognised. Look at the last command of each device.")
-    if any(d["_ended"] is None and d["script_id"] for d in devices):
-        warnings.append("Collected with an older collection script: a session that was cut off in its last command "
+    if any(d["_ended"] is None and d["outputs"] for d in devices):
+        warnings.append("Collected with an older collection script, or without its comment lines: a session that was cut off in its last command "
                         "cannot be recognised. Generate the script again to get that check.")
     for d in devices:
         ended, last = d.pop("_ended"), d.pop("_last")
-        if ended is False and last and not none_ended:
+        if ended is False and last:
             d["outputs"][last] = _evidence(last, d["outputs"][last]["text"], cut_off=True)
         bad = [f"{c} ({o['problem']})" for c, o in d["outputs"].items() if o["status"] not in ("ok", "invalid")]
         if bad and d["status"] == "ok":

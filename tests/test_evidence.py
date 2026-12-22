@@ -89,10 +89,9 @@ class CollectionFailureTests(unittest.TestCase):
         self.assertEqual(devs["SW2"]["outputs"]["show version"]["status"], "incomplete")
         self.assertEqual(devs["SW2"]["outputs"]["show aaa servers"]["status"], "ok")
         self.assertTrue(any("SW2: not usable" in w for w in parsed["warnings"]))
-        # a job setup that never returns the last line: say so, but do not reject every device
+        # the only device in the file: still cut off
         devs, parsed = parse(sw_file({"SW1 (192.0.2.1)": cmds}, end=False))
-        self.assertEqual(devs["SW1"]["outputs"]["show version"]["status"], "ok")
-        self.assertTrue(any("last line" in w for w in parsed["warnings"]))
+        self.assertEqual(devs["SW1"]["outputs"]["show version"]["status"], "incomplete")
 
     def test_every_command_empty_is_a_failed_device(self):
         devs, _ = parse(sw_file({"SW1 (192.0.2.1)": {f"show thing {n}": "" for n in range(4)}}))

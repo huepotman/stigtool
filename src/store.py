@@ -193,6 +193,8 @@ def _cached(path, stat_result):
             _unreadable.pop(path, None)
         except (OSError, ValueError) as e:
             _unreadable[path] = str(e) or type(e).__name__
+    else:
+        _unreadable.pop(path, None)
     return copy.deepcopy(hit[1]) if hit else None
 
 
@@ -249,6 +251,7 @@ def save_json(path, data, indent=2):
             f.write(json.dumps(data, indent=indent, ensure_ascii=False))
             f.flush()
             os.fsync(f.fileno())
+        _still_ours()
         for wait in (0.05, 0.1, 0.2, 0.4, 0.8, 1, None):
             try:
                 os.replace(tmp, path)
@@ -262,7 +265,28 @@ def save_json(path, data, indent=2):
             tmp.unlink()
 
 
-_held = set()
+def _still_ours():
+    """Raise StoreError when a write lock we hold was taken over: this PC was away for so long (asleep, network
+    gone) that another one went on, and what we are about to write is older than what it saved."""
+    for lock, token in list(_held.items()):
+        for wait in (0.05, 0.1, 0.2, 0.4, None):
+            try:
+                with open(lock, encoding="ascii", errors="replace") as f:
+                    found = f.read()
+                break
+            except FileNotFoundError:
+                found = ""
+                break
+            except OSError:
+                found = None
+                if wait:
+                    time.sleep(wait)
+        if found is not None and found != token:
+            raise StoreError("Saving took too long and somebody else saved in the meantime. Nothing was changed: "
+                             "please try again.")
+
+
+_held = {}  # lock file -> our token in it
 LOCK_WAIT = 8  # seconds the same write lock may sit there before its owner is taken to have crashed
 
 
@@ -306,11 +330,11 @@ def write_lock(name):
                 else:
                     aside.rename(path)
         time.sleep(0.05)
-    _held.add(str(path))
+    _held[str(path)] = token
     try:
         yield
     finally:
-        _held.discard(str(path))
+        _held.pop(str(path), None)
         for _ in range(20):  # Windows refuses while another PC is just reading it
             try:
                 if path.read_text(encoding="ascii", errors="replace") == token:
@@ -383,6 +407,11 @@ def update_settings(change):
         if stored is None:
             stored = _newest_backup()
         s = _with_defaults(stored)
+        wrong = [k for k in DEFAULT_SETTINGS if k in stored and stored[k] is not None
+                 and not isinstance(stored[k], type(DEFAULT_SETTINGS[k]))] if isinstance(stored, dict) else ["contents"]
+        if stored is not None and wrong:
+            raise StoreError(f"{paths.settings_file} was edited by hand and is not right any more ({', '.join(wrong)}), "
+                             "so nothing was changed. Correct it, or put back a copy from data/backups.")
         change(s)
         _back_up_settings()
         save_json(paths.settings_file, s)
@@ -465,9 +494,9 @@ def _save_record(path, record, check):
             path.replace(path.with_name(f"{path.name}.damaged-{stamp()}"))
         if check and disk and disk.get("_rev", 0) != record.get("_rev", 0):
             raise ConflictError(disk)
-        record["_rev"] = (disk.get("_rev", 0) if disk else 0) + 1
-        record["saved_by"], record["saved_at"] = current_user(), now()
-        save_json(path, record)
+        mark = {"_rev": (disk.get("_rev", 0) if disk else 0) + 1, "saved_by": current_user(), "saved_at": now()}
+        save_json(path, {**record, **mark})
+        record.update(mark)  # only now: after a failed save the caller still has the version it started from
     return record
 
 
@@ -490,7 +519,10 @@ def group_path(group_id):
 
 def load_rules():
     needs = (("id", str), ("stig_id", str), ("vuln_id", str))
-    return {"rules": read_folder_cached(paths.rules, needs), "manual_controls": load_settings()["manual_controls"]}
+    rules = read_folder_cached(paths.rules, needs)
+    for r in rules:
+        r["commands"] = r.get("commands") or []
+    return {"rules": rules, "manual_controls": load_settings()["manual_controls"]}
 
 
 def new_rule_id():
@@ -615,7 +647,10 @@ SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")  # an ID becomes a 
 
 
 def read_rules_export(path):
-    data = load_json(path, None)
+    try:
+        data = load_json(path, None)
+    except ValueError:  # not JSON at all
+        data = None
     if not isinstance(data, dict) or data.get("format") != RULES_EXPORT_FORMAT:
         raise ValueError(f"{Path(path).name} is not a STIGTOOL rules export")
     return data
@@ -634,7 +669,9 @@ def import_rules(path, as_drafts=False):
     if bad:
         raise ValueError(f"{Path(path).name} has {len(bad)} rule(s) without a proper ID, STIG or Vuln ID "
                          f"(first: {bad[0]!r}). Nothing was imported.")
-    report = {"added": 0, "skipped": 0, "manual_added": 0}
+    report = {"added": 0, "skipped": 0, "manual_added": 0, "second_rules": []}
+    ours = {(t["stig_id"], t["vuln_id"]) for r in load_rules()["rules"]
+            if r.get("state") == "active" and not r.get("groups") for t in rule_targets(r)}
     for rule in data.get("rules", []):
         if rule_path(rule["id"]).exists():
             report["skipped"] += 1
@@ -646,6 +683,10 @@ def import_rules(path, as_drafts=False):
             rule.pop("fix_review", None)
             if rule.get("state") == "active":
                 rule["state"] = "draft"
+        if rule.get("state") == "active" and not rule.get("groups") and any(
+                (t["stig_id"], t["vuln_id"]) in ours for t in rule_targets(rule)):
+            rule["state"], rule["is_default"] = "draft", False  # the check has a rule here: never replace it unseen
+            report["second_rules"].append(f"{rule['vuln_id']} ({rule['id']})")
         save_rule(rule, check=False)
         report["added"] += 1
     incoming = set(data.get("manual_controls", []))
@@ -843,7 +884,6 @@ def import_template(src, rules_db=None):
         "viewer": parsed["viewer"], "sha256": digest, "imported_at": now(), "imported_by": current_user(),
         "stigs": parsed["stigs"],
     }
-    save_json(paths.templates / f"{tid}.json", catalog)
 
     rules = (rules_db or load_rules())["rules"]
     report = []
@@ -863,7 +903,12 @@ def import_template(src, rules_db=None):
             report.append(f"{head}\n   Same release as already imported (now available in this format too).")
             continue
         diffs = checklist.compare_controls(list(old["controls"].values()), stig["controls"])
-        moves = carry_over_renumbered(stig["stig_id"], diffs, rel)
+        try:
+            moves = carry_over_renumbered(stig["stig_id"], diffs, rel)
+        except OSError:  # not imported yet, so that importing it again moves the rest
+            os.chmod(dest, stat.S_IWRITE)
+            dest.unlink()
+            raise
         moved_old = {o["vuln_id"] for o, _ in moves}
         rules = load_rules()["rules"] if moves else rules
         flagged = {d["vuln_id"] for d in diffs
@@ -883,6 +928,7 @@ def import_template(src, rules_db=None):
                                 + ("" if o["check_hash"] == n["check_hash"] else " - check text changed, review it")
                                 + "." for o, n in moves)
                       + "\n   Use 'Compare releases' on the Checklists tab to see the changes.")
+    save_json(paths.templates / f"{tid}.json", catalog)
     return catalog, report
 
 
@@ -975,9 +1021,11 @@ def decision_basis(c):
 
 
 def basis_changed(c, decided):
-    """The recommendation is another one than when it was decided, or a device fails that did not then."""
+    """The recommendation or the STIG's check text is another one than when it was decided, or a device fails that
+    did not then."""
     decided = decided or {}
     return (decided.get("recommended", c["recommended"]) != c["recommended"]
+            or (decided.get("check_hash") or c.get("check_hash")) != c.get("check_hash")
             or ("devices" in decided and not set(_open_results(c)) <= set(decided["devices"])))
 
 
