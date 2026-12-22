@@ -38,6 +38,7 @@ COLOURS = {
     "OTHER": ("#633a96", "#caa5f3"),
     "GOOD_BG": ("#d8eed7", "#1f3a25"), "BAD_BG": ("#f8dadd", "#4b272b"), "WARN_BG": ("#faebbd", "#43371c"),
     "NOTE_BG": ("#cbdff5", "#28435f"), "INFO_BG": ("#dce8f5", "#233345"), "QUIET_BG": ("#e2e5ea", "#2b2f36"),
+    "HEAD_BG": ("#d9dee5", "#383f48"),         # the headings of a list
     "GROUP_BG": ("#e2e8f0", "#333a43"), "SUBGROUP_BG": ("#eef1f5", "#2d3239"), "STRIPE": ("#f1f3f6", "#2b2f36"),
     "CHOSEN": ("#c6dcf4", "#2a4562"), "PICKED": ("#b3d2f0", "#335d8a"),  # the selected row, selected text
     "THUMB": ("#aab2bd", "#4e5661"), "THUMB_HOVER": ("#828a95", "#6b7480"), "THUMB_PRESSED": ("#656d78", "#8b94a0"),
@@ -325,9 +326,9 @@ def apply_theme(root):
     # (set anew: Tk 8.6.9 of Python 3.8 ignores the colours of rows when an entry of the theme is left in)
     style.map("Treeview", background=[("selected", CHOSEN)], foreground=[("selected", INK)])
     style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])  # its border: see framed()
-    style.configure("Treeview.Heading", font=STRONG, foreground=MUTED, background=QUIET_BG, relief="flat",
-                    bordercolor=QUIET_BG, lightcolor=QUIET_BG, darkcolor=QUIET_BG, padding=(px(4), px(5)))
-    style.map("Treeview.Heading", background=[("active", PRESSED)], foreground=[("active", INK)])
+    style.configure("Treeview.Heading", font=STRONG, foreground=MUTED, background=HEAD_BG, relief="flat",
+                    bordercolor=HEAD_BG, lightcolor=HEAD_BG, darkcolor=HEAD_BG, padding=(px(2), px(5)))
+    style.map("Treeview.Heading", background=[("active", HERE_BG)], foreground=[("active", INK)])
     nothing = tk.PhotoImage(master=root, width=px(12), height=px(12))
     pictures.append(nothing)
     style.element_create("Flat.Treeitem.indicator", "image", arrow(right, MUTED, None), ("user2", nothing),
@@ -477,19 +478,21 @@ def framed(parent, make, edge="BORDER"):
 def list_scrollbar(frame, tree):
     """The scrollbar of a list in a framed(): it starts under the headings, whose grey band goes on above it."""
     bar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=bar.set)
-    bar.pack(side="right", fill="y")
-    band = tk.Frame(frame, background=QUIET_BG)
+    band = tk.Frame(frame, background=HEAD_BG)
 
-    def under_headings(event):
-        if event.height > 60 and not band.winfo_manager():
-            tree.after_idle(cover)
-
-    def cover():
+    def scrolled(first, last):
+        """Without rows to scroll to, the bar gives its room to the rows: they go on to the right edge."""
+        bar.set(first, last)
+        needed = float(first) > 0 or float(last) < 1
+        if tree.winfo_manager() != "pack" or tree.winfo_height() < 60 or needed == bool(bar.winfo_manager()) and band.winfo_manager():
+            return
         high = next((y for y in range(8, 100) if tree.identify_region(20, y) != "heading"), 0)
-        band.place(relx=1, y=0, anchor="ne", width=bar.winfo_reqwidth() + 2, height=high)
-        bar.pack_configure(pady=(high, 0))
-    tree.bind("<Configure>", under_headings, add="+")
+        if needed:
+            bar.pack(side="right", fill="y", before=tree, pady=(high, 0))
+        else:
+            bar.pack_forget()
+        band.place(relx=1, y=0, anchor="ne", width=bar.winfo_reqwidth() + 2 if needed else 6, height=high)
+    tree.configure(yscrollcommand=scrolled)
 
 
 class ScrolledText(tk.Text):

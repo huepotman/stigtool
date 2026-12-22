@@ -62,7 +62,7 @@ class Beginner(base.GuiCase):
     def test_a_filled_in_checklist_is_asked_about(self):
         app = self.start()
         path = self.folder / "filled.ckl"
-        blank = store.template_path(store.list_catalogs()[0])
+        blank = store.template_path(next(c for c in store.list_catalogs() if c["format"] == "ckl"))
         text = blank.read_text(encoding="utf-8")
         self.assertEqual(checklist.filled_in(blank), "")
         path.write_text(text.replace("Not_Reviewed", "NotAFinding", 1), encoding="utf-8")

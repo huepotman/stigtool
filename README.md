@@ -190,7 +190,7 @@ Importing a file that is not SolarWinds output is refused and leaves the current
 
    **Different logic for some devices (rule versions):** every rule starts as the version **all device groups**
    use (the default). When some devices need different logic - border routers, core switches - select the rule,
-   click **Different version for some groups...**, tick those groups, and edit the copy. Those groups then
+   click **More... > Different version for some groups...**, tick those groups, and edit the copy. Those groups then
    use it automatically; every other group keeps the default. The editor's **Used by** line shows which groups
    use a version and **Change...** edits it. *Device groups > More... > Rule versions* is only for exceptions: a
    group can pick a version for one check by hand, which wins over *Used by* (the tool offers to remove such a
