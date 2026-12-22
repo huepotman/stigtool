@@ -753,7 +753,7 @@ class EndToEndTests(StoreCase):
         self.assertIn("CAMPUS-ACCESS_Cisco_IOS_XE_Switch_RTR.ckl", names)
         self.assertFalse(any(n.endswith(".cklb") for n in names))
         self.assertFalse(ok_)
-        self.assertTrue(any("NO STIG Viewer 2.x (.ckl) TEMPLATE" in m for m in msgs))
+        self.assertTrue(any("blank STIG Viewer 2.x (.ckl) file was never imported" in m for m in msgs))
         summary = (folder / "group_assessment_summary.txt").read_text(encoding="utf-8")
         self.assertIn("Rule coverage per STIG", summary)
         self.assertRegex(summary, r"Cisco IOS XE Switch NDM\s+V3R6 \(01 Apr 2026\)\s+42\s+2\s+1\s+39")

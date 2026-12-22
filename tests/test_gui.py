@@ -130,7 +130,7 @@ class GuiCase(unittest.TestCase):
 
     def choose(self, start):
         """Answer the next pick lists with the first option that starts with this text."""
-        def ask(parent, title, prompt, options):
+        def ask(parent, title, prompt, options, **_):
             return next((o for o in options if o.startswith(start)), None)
         self.patch(gui, "ask_choice", ask)
 

@@ -122,6 +122,11 @@ def text_hash(text):
     return hashlib.sha256(" ".join((text or "").split()).encode("utf-8")).hexdigest()[:16]
 
 
+# DISA publishes each STIG as a .zip with an XCCDF .xml in it; the blank checklist is made from that
+FROM_DISA = ("If this is the STIG from DISA: open it in STIG Viewer, create a checklist from it, save it as .ckl or .cklb, "
+             "then import that file.")
+
+
 def detect_format(path):
     path = Path(path)
     if path.suffix.lower() == ".cklb":
@@ -129,6 +134,8 @@ def detect_format(path):
     if path.suffix.lower() == ".ckl":
         return "ckl"
     head = path.read_bytes()[:200].lstrip(b"\xef\xbb\xbf \r\n\t")
+    if head.startswith(b"PK"):
+        raise ChecklistError(f"{path.name} is a zip file, not a checklist. {FROM_DISA}")
     if head.startswith(b"{"):
         return "cklb"
     if head.startswith(b"<"):
@@ -185,7 +192,7 @@ def read_checklist(path):
                           "release_info": info.get("releaseinfo", ""), "version": info.get("version", ""),
                           "controls": controls})
     if not stigs:
-        raise ChecklistError(f"{Path(path).name} contains no STIGs")
+        raise ChecklistError(f"{Path(path).name} is not a checklist: there are no checks in it. {FROM_DISA}")
     for s in stigs:
         s["family"] = family_of(s["stig_id"])
         missing = [c for c in s["controls"] if not c["vuln_id"]]

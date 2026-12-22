@@ -715,6 +715,12 @@ def modify_group(group_id, change):
 
 
 def delete_group(group_id):
+    """Delete a device group; a copy of it stays in data/backups."""
+    try:
+        paths.backups.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(group_path(group_id), paths.backups / f"group-{group_id}-{stamp()}.json")
+    except FileNotFoundError:
+        pass  # a teammate deleted it already
     group_path(group_id).unlink(missing_ok=True)
 
     def change(s):
@@ -929,6 +935,12 @@ def import_template(src, rules_db=None):
                                 + "." for o, n in moves)
                       + "\n   Use 'Compare releases' on the Checklists tab to see the changes.")
     save_json(paths.templates / f"{tid}.json", catalog)
+    fmt = load_settings()["output_format"]
+    if parsed["format"] != fmt:
+        lacking = [s["short"] for s in parsed["stigs"] if fmt not in templates_for(s["stig_id"])]
+        if lacking:
+            report.append(f"WARNING: the team writes {checklist.FORMAT_LABELS[fmt]} files. {', '.join(lacking)} cannot be "
+                          "written until that file is imported too (or the format is changed under Team settings).")
     return catalog, report
 
 

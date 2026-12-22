@@ -304,8 +304,8 @@ def parse_output(text, expected_commands=None):
             devices.append(device)
 
     if any(d["_ended"] is None and d["outputs"] for d in devices):
-        warnings.append("Collected with an older collection script, or without its comment lines: a session that was cut off in its last command "
-                        "cannot be recognised. Generate the script again to get that check.")
+        warnings.append("This file came from an older script. The results can be used, but the tool cannot tell if a "
+                        "device was cut off at the end. Next time, click 'Copy collection script' again first.")
     for d in devices:
         ended, last = d.pop("_ended"), d.pop("_last")
         if ended is False and last:
@@ -316,3 +316,19 @@ def parse_output(text, expected_commands=None):
     if not devices:
         warnings.append("No device sections found. Is this a SolarWinds 'Execute Command Script' output file?")
     return {"devices": devices, "warnings": warnings, "job_lines": job_lines}
+
+
+def wrong_file(path):
+    """Why this can not be SolarWinds output, in plain words, or ''."""
+    with open(path, "rb") as f:
+        start = f.read(20000)
+    if not start.strip():
+        return "this file is empty."
+    if start[:4] == b"PK\x03\x04" or start[:4] == b"\xd0\xcf\x11\xe0":
+        return "this is a Word, Excel or zip file. Save the output as plain text (.txt)."
+    if start[:4] == b"%PDF":
+        return "this is a PDF file. Save the output as plain text (.txt)."
+    text = start.decode("utf-8", "ignore").lstrip("\ufeff \r\n")
+    if text.startswith("!") and "! script_id:" in text and not re.search(r"^\S+ \(\d+\.\d+\.\d+\.\d+\)", text, re.M):
+        return "this is the collection script itself, not its output. Run it in SolarWinds first, then save the results."
+    return ""

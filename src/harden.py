@@ -489,6 +489,9 @@ def fix_problems(rule, fix):
             out.append(str(e))
         for i, line in enumerate(lines):
             m = EACH_RE.match(line.strip())
+            wipes = re.match(r"\s*(do\s+)?(reload|write\s+erase|wr\s+er\w*|erase|format|delete)\b", line, re.I)
+            if wipes:
+                out.append(f"'{line.strip()}' would restart or wipe the switch and cannot be in a hardening script")
             if line.strip().startswith("{") and not m:
                 out.append(f"'{line.strip()}' is not a line the tool knows. Use {EACH} or "
                            "{each failing section of condition N}")
@@ -634,7 +637,12 @@ DEFAULT_SITE_VALUES = {"DOD_BANNER": DOD_BANNER}
 def site_values(settings):
     """name -> text for every site value that has one (team settings over the built-in defaults)."""
     values = {**DEFAULT_SITE_VALUES, **((settings or {}).get("site_values") or {})}
-    return {k: v for k, v in values.items() if (v or "").strip()}
+    return {k: v for k, v in values.items() if (v or "").strip() and not looks_unset(v)}
+
+
+def looks_unset(value):
+    """'TBD', 'xxx', ...: typed to be filled in later. It must not reach a device."""
+    return bool(re.fullmatch(r"(tbd|to ?do|test|x+|change ?me|n/?a|none|\?+|-+|<.*>)", (value or "").strip(), re.I))
 
 
 def fill_values(lines, values):
@@ -1016,7 +1024,7 @@ def _write_scripts(folder, name, script, title, source):
     return written
 
 
-def generate_baseline(group, rules_db, index, include_drafts=True, values=None):
+def generate_baseline(group, rules_db, index, include_drafts=False, values=None):
     """Two scripts for the group covering every control whose rule has reviewed fix commands.
 
     Returns (folder, [(path, controls)], [left out: {"heading", "reason", "commands", "values"}]).

@@ -348,7 +348,16 @@ def missing_devices(run, groups_db):
     return dict(out)
 
 
-def add_to_run(run, other):
+ABSENT = " known device(s) are not in this "
+
+
+def absent_warnings(run, groups_db):
+    return [f"{gid}: {len(hosts)}{ABSENT}run: {', '.join(hosts[:8])}"
+            + (f" and {len(hosts) - 8} more" if len(hosts) > 8 else "")
+            for gid, hosts in missing_devices(run, groups_db).items()]
+
+
+def add_to_run(run, other, groups_db=None):
     """Put the devices of another import into this run: new ones are added, ones already there are replaced (a
     retry). A failed retry never replaces output that was good. Evaluate the run afterwards.
     Returns {"added": [...], "replaced": [...], "kept": [...]}."""
@@ -370,7 +379,12 @@ def add_to_run(run, other):
             report["replaced"].append(d["host"])
     run.setdefault("more_sources", []).append({"source_file": other["source_file"],
                                                "source_name": other["source_name"], "added": store.now()})
-    run["warnings"] = run.get("warnings", []) + [w for w in other.get("warnings", []) if w not in run["warnings"]]
+    # What was said about the earlier output of a replaced device, or about devices missing from one file, is over
+    new = tuple(f"{h}:" for h in report["replaced"])
+    run["warnings"] = [w for w in run.get("warnings", []) if not (new and w.startswith(new)) and ABSENT not in w]
+    run["warnings"] += [w for w in other.get("warnings", []) if w not in run["warnings"] and ABSENT not in w
+                        and not w.startswith(tuple(f"{h}:" for h in report["kept"]) or ("\0",))]
+    run["warnings"] += absent_warnings(run, groups_db) if groups_db else []
     run["script_ids"] = sorted(set(run.get("script_ids", [])) | set(other.get("script_ids", [])))
     return report
 
@@ -680,7 +694,8 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
     unresolved = unresolved_controls(results)
     recheck = [c for c in results["controls"].values() if review_reasons(c)]
     folder_name = f"{group_id}_{store.stamp()}"
-    unfinished = bool(unresolved or recheck or new_stigs or run.get("unreadable"))
+    undecided = [c for c in results["controls"].values() if needs_decision(c)]
+    unfinished = bool(unresolved or recheck or undecided or new_stigs or run.get("unreadable"))
     folder, n = store.paths.output / folder_name, 1
     while folder.exists() or folder.with_name(folder.name + "_REVIEW_REQUIRED").exists():  # two packages in the same second (e.g. two reviewers)
         n += 1
@@ -709,7 +724,7 @@ def write_package(run, group_id, reviewer, groups_db, rules_db, fmt, placement=N
         short = (run.get("stig_names") or {}).get(stig_id, stig_id)
         if not cat:
             all_ok = False
-            notes.append(f"NO {fmt_label} TEMPLATE imported for {short} - its checklist was not written. "
+            notes.append(f"NOT WRITTEN: {short} - its blank {fmt_label} file was never imported. "
                          f"Import the {fmt_label} file on the Checklists tab.")
             continue
         targets.setdefault(cat["id"], (cat, []))[1].append(stig_id)
@@ -1008,7 +1023,5 @@ def import_solarwinds(path, groups_db, rules_db, keep_evidence=True):
     archived = store.archive_evidence(path) if keep_evidence else Path(path)
     run = new_run(parsed, archived, groups_db)
     run["script_ids"] = sorted(script_ids)
-    for gid, hosts in missing_devices(run, groups_db).items():
-        run["warnings"].append(f"{gid}: {len(hosts)} known device(s) are not in this file: {', '.join(hosts[:8])}"
-                               + (f" and {len(hosts) - 8} more" if len(hosts) > 8 else ""))
+    run["warnings"] += absent_warnings(run, groups_db)
     return run

@@ -48,8 +48,8 @@ SCOPES = {
 CHECKS = {
     "has": "has a line that",
     "lacks": "has NO line that",
-    "number": "has a line whose number is",
-    "count": "has a number of matching lines that is",
+    "number": "has a line with a value (e.g. exec-timeout 10)",
+    "count": "has this many matching lines (count)",
     "pattern": "matches multi-line pattern (advanced regex)",
     "no_pattern": "does NOT match multi-line pattern (advanced regex)",
     "exact": "has EXACTLY these lines (drift check)",
@@ -730,9 +730,47 @@ def activation_problems(rule):
                     "Finding Details text for Open.")
     tests = rule.get("tests", [])
     if len(tests) < 2 or len({t.get("expected") for t in tests}) < 2:
-        errs.append("Save at least two test samples with different expected results "
-                    "(for example one that should pass and one that should be Open).")
+        errs.append("Save two samples as tests: a good device (Not a Finding) and a bad one (Open).")
     for t, actual, ok in run_tests(rule):
         if not ok:
-            errs.append(f"Test '{t.get('name')}' expected {t.get('expected')} but rule gives {actual}.")
+            errs.append(f"Test '{t.get('name')}' should be {RESULT_WORDS.get(t.get('expected'), t.get('expected'))}, "
+                        f"but the rule says {RESULT_WORDS.get(actual, actual)}.")
     return errs
+
+
+RESULT_WORDS = {"open": "Open", "not_a_finding": "Not a Finding", "not_applicable": "Not Applicable",
+                "not_reviewed": "Not Reviewed"}
+
+
+def never_fails(rule):
+    """True: no saved test proves that this rule can say Open (a typo in it would then pass every device)."""
+    return not any(t.get("expected") == "open" for t in rule.get("tests", []))
+
+
+# Settings that stand inside a section of the configuration: {start of the line: start of the section}
+INSIDE = [(r"(transport (input|output)|exec-timeout|access-class|session-timeout)\b", "line vty"),
+          (r"(switchport|spanning-tree (bpduguard|guard|portfast)|dot1x pae|storm-control|authentication (order|priority"
+           r"|port-control|periodic)|access-session|ip verify source|ip dhcp snooping (trust|limit))\b", "interface")]
+
+
+def hidden_section(c, output=""):
+    """(first line of a section, text to look for all such sections) when a condition on the whole output looks for a
+    line that stands inside a section: ONE section with the line is enough for it to pass. Else None."""
+    if c["scope"] != "all" or c["check"] not in ("has", "number") or not c["text"].strip():
+        return None
+    try:
+        rx = matcher(c["text"], c["how"], c["ignore_case"])
+    except re.error:
+        return None
+    head = None
+    for line in split_lines(output or ""):
+        if line[:1] not in (" ", "\t"):
+            head = line.strip()
+        elif head and rx.search(line):
+            first = re.match(r"line (vty|con|aux)|\S+", head).group(0)
+            return head, first
+    if not output.strip() and c["how"] != "regex":
+        for pattern, section in INSIDE:
+            if re.match(pattern, c["text"].strip()):
+                return section, section
+    return None

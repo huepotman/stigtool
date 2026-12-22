@@ -24,7 +24,9 @@ edit history removed.
 ## Team setup (do this once)
 
 1. Put the shared data somewhere the whole team can reach, e.g. `\\server\share\stigtool`.
-2. In each person's copy of the tool, create `shared_data_path.txt` next to `main.py` with that path on the first line.
+2. The first start asks whether the team already uses the tool, and lets you choose the shared folder. (Or create
+   `shared_data_path.txt` next to `main.py` with that path on the first line. The bottom line then says *Team data*, not
+   *Data on THIS PC only*.)
    `data/`, `input/` and `output/` then live on the share. Logs stay on each PC. If the share cannot be reached, the
    tool says so and does not start on an empty local folder instead.
 3. In the **Team settings** menu, choose the **checklist output format**, either STIG Viewer 2.x (.ckl) or STIG
@@ -66,7 +68,8 @@ for an update: that is for bringing rules in from another site.
 The switch at the top picks what you see. Each person's choice is remembered on their own PC.
 
 - **Run an assessment** is for collecting, reviewing and writing checklists. Most people only need this mode.
-- **Set up and rules** is for importing STIGs, building rules, defining device groups and reviewing fix commands.
+- **Set up and rules** is done once, by one person: tabs 1 to 4 in that order. Until it is done, a blue line next to the
+  switch says what to do next. It is for importing STIGs, building rules, defining device groups and reviewing fix commands.
 
 Less common actions are in the menu bar (**File, Assessment, Rules, Team settings**). In lists, the **More...**
 button and right-click hold the less common actions for the selected row.
@@ -86,9 +89,11 @@ The **Assessment** tab is one page with four steps, top to bottom:
    devices, use **Find** and **Show** (*Not in a group yet*, *Collection failed or invalid*, or one group), click
    **Select all shown**, then **Change group of the N selected devices...**. The move is remembered for future runs.
    While devices still need a group, the device list takes half the page. When a run is already loaded, the import asks:
-   start a **new run**, start a new run and **bring over the review comments** (each has to be confirmed), or **add to
+   start a **new run**, a new run that **brings over the review comments** (each has to be confirmed), or **add to
    the current run** - for devices that failed the first time; the review decisions stay.
-3. **Review:** the tool *recommends* a result for each check. The list opens on **Needs your decision**: Open and
+3. **Review:** the tool *suggests* a result for each check; you decide. *Open* = failed the check, *Not a Finding* =
+   passed, *Not Applicable* = does not apply, *Not Reviewed* = could not be checked. If a device could not be checked, a red
+   line says so: collect it again first. The list opens on **Needs your decision**: Open and
    Not Reviewed results nobody has looked at yet. Choose *Show: Everything* to see all of them, or *Typed but not
    applied* to find comments you still have to Apply. For each one, type
    why in **Reviewer comment** and click **Apply** (the list then moves on to the next one). On a small screen, steps 1-2
@@ -103,7 +108,8 @@ The **Assessment** tab is one page with four steps, top to bottom:
    lists the checklist files, and offers to open the folder; the line under the button keeps showing the last
    package written, with an **Open folder** button. The package lands in `output/<GROUP>_<date>/`, and its
    `group_assessment_summary.txt` states per STIG how many controls were automated, manual, or not built, and the
-   results. *Assessment > Write checklist packages for ALL groups* does every group at once.
+   results. If results still need a decision, or a blank checklist is missing, the tool says so first, and the folder name ends in
+   `_REVIEW_REQUIRED`. *Assessment > Write checklist packages for ALL groups* does every group at once.
 
 To open an older run, use *File > Open previous assessment run*. If a rule or group changes after the results were
 made, a yellow **Out of date** bar appears with a **Re-run now** button; re-running keeps your review decisions.
@@ -116,11 +122,16 @@ Importing a file that is not SolarWinds output is refused and leaves the current
 1. **Checklists:** import the blank checklist for each STIG. There is one row per STIG. Expand it to see every file
    imported for it, with release, date and who imported it. The row turns yellow if the STIG has no file in the
    team's output format, or if rules need review. Right-click a file to remove it.
-2. **Rules:** STIGs are grouped under their product (e.g. *Cisco IOS XE Switch* > NDM / RTR / L2S), each with
-   how many of its checks are decided. Click a STIG's arrow to list its checks. Search and the State / Severity
+2. **Device groups:** click **New group** and answer three questions: the group's name, which STIGs it gets, and
+   which devices belong (hostname patterns like `*-ACCESS`, with a live preview). For devices whose names follow no
+   pattern, click **Add devices...**: search and select many at once, or paste a list of hostnames (from Excel or
+   SolarWinds; IP addresses are ignored). On the tab itself, **Find** filters the device list, and **Move to group**
+   works on every selected device.
+3. **Rules:** STIGs are grouped under their product (e.g. *Cisco IOS XE Switch* > NDM / RTR / L2S), each with
+   how many of its checks are ready (an active rule, or manual only). Click a STIG's arrow to list its checks. Search and the State / Severity
    filters open the STIGs that have matches (Severity: *high (CAT I)* to do the most important checks first).
-   Click any column heading to sort; this works on every table in the tool. Every check needs a decision. For each
-   one, either:
+   Click any column heading to sort; this works on every table in the tool. For each check,
+   either:
    - click **New rule**. The rule editor has three panes: the **STIG requirement** on the left (commands in grey,
      the "this is a finding" sentences highlighted, a **Find** box, and right-click a `show` command to add it to
      the rule), the **rule** in the middle, and the **test** on the right. You can hide the STIG pane with the tick box
@@ -131,7 +142,9 @@ Importing a file that is not SolarWinds output is refused and leaves the current
      condition window, **Start from an example** fills in common patterns (a line must / must not be there, every
      `line vty` section, every access port, a number at most N, at least N lines, a drift check). Paste real device output on the
      right and the tool colours what it matched (green), what is wrong (red), and which sections it checked (blue).
-     Save at least one sample that should pass and one that should fail as **tests**. The line next to **Save rule**
+     Save at least one sample from a good device and one from a bad device as **tests**: without a bad one, a rule with a
+     typing mistake in it could pass every device, so the tool warns before activating it. It also warns when a line stands
+     inside a section (one correct `line vty` would then be enough) and when a rule found nothing to check. The line next to **Save rule**
      says what is still missing; when everything passes it shows **Activate and save**. Shortcuts: Ctrl+S saves,
      Enter / Delete on a condition card edits / removes it.
    - or click **Manual only** if the check cannot be answered from show output.
@@ -141,7 +154,9 @@ Importing a file that is not SolarWinds output is refused and leaves the current
    not matter unless you tick it. Start a line with `re:` to give a pattern for a line that differs per device, e.g.
    `re:description .*`. The pattern has to fit the whole line and stands for one line; `re*:` stands for any number of
    lines, also none. Counters and clocks in `show` output (hit counts, *Load for five secs*, *Time source*) are not
-   compared. To check a number of neighbors, use *has a number of matching lines* instead.
+   compared. To check a number of neighbors, use *has this many matching lines (count)* instead
+   (*Start from an example > Exactly N neighbors*). **This line differs per device** turns the line the cursor is on into
+   such a pattern.
 
    **Number checks** (*a number at most / at least N*) use the number that follows your text. With *matches regex*, put
    brackets around the number you mean: `timeout (\d+)`. A number in front of the text only counts when it is the only one
@@ -164,18 +179,13 @@ Importing a file that is not SolarWinds output is refused and leaves the current
 
    **Different logic for some devices (rule versions):** every rule starts as the version **all device groups**
    use (the default). When some devices need different logic - border routers, core switches - select the rule,
-   *More... > Add a version for some device groups...*, tick those groups, and edit the copy. Those groups then
+   click **Different version for some groups...**, tick those groups, and edit the copy. Those groups then
    use it automatically; every other group keeps the default. The editor's **Used by** line shows which groups
    use a version and **Change...** edits it. *Device groups > More... > Rule versions* is only for exceptions: a
    group can pick a version for one check by hand, which wins over *Used by* (the tool offers to remove such a
    pick when you give that group its own version).
-3. **Device groups:** click **New group** and answer three questions: the group's name, which STIGs it gets, and
-   which devices belong (hostname patterns like `*-ACCESS`, with a live preview). For devices whose names follow no
-   pattern, click **Add devices...**: search and select many at once, or paste a list of hostnames (from Excel or
-   SolarWinds; IP addresses are ignored). On the tab itself, **Find** filters the device list, and **Move to group**
-   works on every selected device.
 4. **Fix commands:** review the fix commands that hardening scripts use (see *Hardening scripts* below). STIGs are
-   grouped by product. **Only STIGs groups use** (on by default) keeps the count to fixes that can
+   grouped by product. **Hide STIGs that no device group uses** (on by default) keeps the count to fixes that can
    actually reach a device. Ctrl+S saves without marking reviewed.
 
 *Help > Quick start* shows both workflows on one page; it opens by itself the first time on each PC.
@@ -355,12 +365,13 @@ and `..._IMPACTFUL.txt`, so the safe changes can go out on their own. There are 
 - **From the current assessment run:** one script pair per device, containing only that device's Open controls.
   Interface-level fixes are written under the exact interfaces that failed (e.g. `interface GigabitEthernet1/0/14` /
   `storm-control broadcast level ...`).
-- **Baseline:** one script pair for the whole group with every reviewed fix. Fixes that repeat per port need an
+- **Baseline:** one script pair for the whole group with every reviewed fix of an active rule, whether or not a device has
+  the finding. Fixes that repeat per port need an
   assessment run, so they are not in it.
 
 **A fix that cannot be complete is left out**, whole, and listed with the reason and its commands in a file ending in
 `_NOT_INCLUDED.txt` (all comments, so it is safe if someone does paste it):
-- a site value it uses is not set (**Set the missing site values...** opens them);
+- a site value it uses is not set, or is a placeholder such as `TBD` (**Set the missing site values...** opens them);
 - it still has a `<PLACEHOLDER>` of any kind, or a per-port fix found no port to go under;
 - DHCP snooping or ARP inspection, when no trusted uplink is known: turning it on would cut the switch off (the trust
   lines always come first, in the same script);
@@ -389,7 +400,7 @@ green and names that are not set show yellow. Do not store passwords, keys or co
 anyone with the shared data can read them. Fix commands that held the full banner text are shortened to
 `<DOD_BANNER>` automatically; a reviewed fix stays reviewed.
 
-In fix commands:
+In fix commands (`reload`, `write erase`, `erase`, `delete` and `format` are refused):
 - `<SOMETHING>` is a site value. Values the team has set are filled in; a fix with one that is not set is left out.
 - `{each failing section}` on its own line, followed by indented commands, repeats those commands under every failing
   interface / section.
@@ -430,7 +441,7 @@ for information.
 - Only **status**, **finding details** and **comments** are changed in the checklist. Every output is checked
   against its template (`preservation_validation_report.txt`). A failing file is renamed `*.FAILED_VALIDATION`.
 - Controls with no rule keep whatever the template says, unless the reviewer sets a result.
-- If anything is still Not Reviewed or has to be confirmed again, the package folder ends in `_REVIEW_REQUIRED`.
+- If anything is still Not Reviewed, undecided (an Open result nobody looked at) or has to be confirmed again, the package folder ends in `_REVIEW_REQUIRED`.
 - Passwords, keys and communities are masked in checklists, packages and AI prompts. A package holds the output of its
   own group's devices only. The untouched originals stay in `data/evidence/`: **that folder holds your devices' real
   secrets, so limit who can open the share.**
