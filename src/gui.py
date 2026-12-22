@@ -3537,6 +3537,7 @@ class RuleEditor(Window):
         self.result_label.pack(side="left", fill="x", expand=True)
 
         self.explain = ScrolledText(f, height=5, width=50, wrap="word", font=MONO)
+        text_set(self.explain, "", readonly=True)
 
 
         tests = ttk.LabelFrame(f, text="Saved tests (re-run every time the rule changes)")
