@@ -119,6 +119,13 @@ class Review(GuiCase):
         path.write_text(script + output(["LAB-1"]), encoding="utf-8")
         self.assertEqual(collect.wrong_file(path), "")
 
+    def test_the_reason_stays_readable_with_the_devices_open(self):
+        self.tab.open_devices.set(True)
+        self.tab.open_one(self.tab.open_setup)
+        self.app.update()
+        line = self.tab.tk.call("font", "metrics", self.tab.detail.cget("font"), "-linespace")
+        self.assertGreaterEqual(self.tab.detail.winfo_height() // line, 5)
+
     def test_the_first_result_is_shown_with_what_to_do(self):
         self.assertTrue(self.tab.res_tree.selection())
         self.assertTrue(gui.text_get(self.tab.detail).startswith("NEEDS YOUR DECISION"))

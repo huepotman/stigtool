@@ -5690,14 +5690,14 @@ class AssessTab(ttk.Frame):
         self.unapplied = ttk.Label(act, text="", foreground="#b00020")
         self.unapplied.grid(row=3, column=1, sticky="w")
         ab = FlowFrame(act)
-        ab.grid(row=2, column=1, sticky="we", pady=4)
+        ab.grid(row=2, column=0, columnspan=2, sticky="we", pady=4)
         act.columnconfigure(1, weight=1)
         ab.add(ttk.Button(ab, text="Apply (Ctrl+Enter)", command=lambda: self.too_soon() or self.apply()), padx=(0, 4))
         for w in (self.comment, self.res_tree):
             w.bind("<Control-Return>", lambda e: (self.apply(), "break")[-1])
         self.final_box.bind("<Control-Return>", lambda e: (self.apply(), "break")[-1])
-        ab.add(ttk.Button(ab, text="Remove my decision", command=lambda: self.too_soon() or self.reset()), padx=(24, 4))
-        ab.add(ttk.Button(ab, text="Open this rule", command=self.open_rule), padx=(0, 4))
+        ab.add(ttk.Button(ab, text="Remove my decision", command=lambda: self.too_soon() or self.reset()), padx=(12, 4))
+        ab.add(ttk.Button(ab, text="Open rule", command=self.open_rule), padx=(0, 0))
 
         step4 = ttk.LabelFrame(self, text=" 4. Write the checklist ")
         step4.pack(side="bottom", fill="x", padx=6, pady=(0, 6), before=paned)  # never squeezed out
@@ -5757,11 +5757,12 @@ class AssessTab(ttk.Frame):
         self.place_notes()
 
     def place_notes(self):
-        """The lines above the list - not when a short screen also shows the devices: the reason of a result must
-        stay readable."""
+        """The lines above the list - not when a short screen also shows the devices (which name the failed ones): the
+        reason of a result must stay readable."""
         room = not (self.compact and self.compact[0] and (self.open_devices.get() or self.open_setup.get()))
+        self.comment.configure(height=3 if room else 2)
         for note in (self.manual_note, self.failed_note):
-            if note.cget("text") and (room or note is self.failed_note):
+            if note.cget("text") and room:
                 if not note.winfo_manager():
                     note.pack(fill="x", before=self.review_split, pady=(2, 2))
             else:
@@ -6415,7 +6416,7 @@ class AssessTab(ttk.Frame):
         rule = self.app.rule_by_id(c["rule_id"]) if c["rule_id"] else None
         control = self.app.index.get(c["stig_id"], {}).get("controls", {}).get(c["vuln_id"])
         if not rule or not control:
-            return messagebox.showinfo("Open this rule", "No rule checks this one." if not c["rule_id"] else
+            return messagebox.showinfo("Open rule", "No rule checks this one." if not c["rule_id"] else
                                        "The rule or its STIG is no longer in the tool.")
         RuleEditor.open(self.app, c["stig_id"], control, rule, self.app.reload)
 
