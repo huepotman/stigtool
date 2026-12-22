@@ -1432,7 +1432,7 @@ class App(tk.Tk):
     def quit_app(self, title="Close the tool?", before="", ask="Close anyway?"):
         """Close, unless a dialog is open or the user wants to save something first. Returns whether it closed."""
         try:
-            path = str(self.tk.call("grab", "current")).split(" ")[0]  # an open dropdown list belongs to its window
+            path = self.tk.eval("grab current").split(" ")[0]  # an open dropdown list belongs to its window
             dialog = self.nametowidget(path.split(".popdown")[0]) if path else None
         except KeyError:
             dialog = None
@@ -2779,6 +2779,7 @@ class TryRulesWindow(Window):
         self.tree.bind("<Double-1>", lambda e: self.open_editor() if self.selected_rules() else None)
         paned.add(top, weight=3)
         self.detail = ScrolledText(paned, height=8, wrap="word", font=MONO)
+        text_set(self.detail, "", readonly=True)
         paned.add(self.detail, weight=1)
         PaneKeeper(paned, [0.7])
         last = store.load_my_view().get("try_drafts_file")
@@ -3339,15 +3340,11 @@ class RuleEditor(Window):
     def find_in_stig(self, next_hit=False):
         t, needle = self.stig_text, self.find_var.get().strip()
         t.tag_remove("hit", "1.0", "end")
-        hits, idx = [], "1.0"
-        while needle:
-            idx = t.search(needle, idx, "end", nocase=True)
-            if not idx:
-                break
-            end = f"{idx}+{len(needle)}c"
-            t.tag_add("hit", idx, end)
-            hits.append(idx)
-            idx = end
+        # (not Tk's own search: an emoji in the Find box crashes it, and the whole tool with it)
+        hits = []
+        for m in re.finditer(re.escape(needle), t.get("1.0", "end-1c"), re.I) if needle else ():
+            hits.append(f"1.0+{m.start()}c")
+            t.tag_add("hit", hits[-1], f"1.0+{m.end()}c")
         self.find_count.configure(text=f"{len(hits)} found" if needle else "")
         if hits:
             self._hit = (self._hit + 1) % len(hits) if next_hit else 0
@@ -7550,6 +7547,7 @@ class HardenTab(ttk.Frame):
         color_tags(self.files, {"out": "warn"})
         self.files.bind("<<TreeviewSelect>>", lambda e: self.preview_selected())
         self.preview = config_wrap(ScrolledText(pane, font=MONO))
+        text_set(self.preview, "", readonly=True)
         pane.add(self.preview, weight=3)
         PaneKeeper(pane, [0.25])
         self.paths = {}

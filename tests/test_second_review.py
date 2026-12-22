@@ -269,6 +269,33 @@ class Hurry(base.GuiCase):
         win.destroy()
         self.assertEqual(len(app.tk.splitlist(app.tk.call("after", "info"))), n - 1)
 
+    def test_find_in_the_requirement_takes_any_text(self):
+        app, _ = self.ready()
+        rule = next(r for r in app.rules_db["rules"])
+        control = app.index[rule["stig_id"]]["controls"][rule["vuln_id"]]
+        ed = gui.RuleEditor.open(app, rule["stig_id"], control, rule, lambda: None)
+        self.addCleanup(ed.close)
+        for text, found in (("\U0001f600", False), ("(((", False), ("CISCO", True)):
+            ed.find_var.set(text)
+            self.assertEqual(ed.find_count.cget("text") != "0 found", found, text)
+        first = ed.stig_text.tag_ranges("hit")[:2]
+        self.assertEqual(ed.stig_text.get(*first).lower(), "cisco")
+
+    def test_the_tool_does_not_close_behind_a_dialog(self):
+        app, _ = self.ready()
+        win = gui.Window(app)
+        box = gui.ttk.Combobox(win, values=["a", "b"])
+        box.pack()
+        win.wait_visibility()
+        win.grab_set()
+        self.assertFalse(app.quit_app())
+        app.tk.call("ttk::combobox::Post", str(box))  # its list has the grab now
+        app.update()
+        self.assertFalse(app.quit_app())
+        app.tk.call("ttk::combobox::Unpost", str(box))
+        win.destroy()
+        self.assertTrue(app.quit_app())
+
     def test_ctrl_enter_twice_applies_once(self):
         app, tab = self.ready()
         tab.comment.insert("1.0", "a real reason")
