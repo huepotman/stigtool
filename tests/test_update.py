@@ -90,6 +90,27 @@ class CheckUpdate(unittest.TestCase):
         with self.assertRaises(SystemExit):
             check_update.find_data(self.folder / "nowhere")
 
+    def test_a_new_version_without_data_asks_for_the_folder(self):
+        new = self.folder / "new version"
+        for name in ("src", "rules"):  # as it is unpacked: shipped rules, no data
+            (new / name).mkdir(parents=True)
+        said = []
+        with mock.patch.object(check_update, "ROOT", new), \
+                mock.patch("builtins.print", lambda *a: said.append(str(a[0]))), \
+                mock.patch.object(check_update, "ask_folder", return_value=str(self.folder)) as ask:
+            self.assertEqual(check_update.start([]), 0)
+            self.assertIn("NOTHING TO LOOK AT", said[-1])
+            ask.return_value = ""
+            self.assertEqual(check_update.start([]), 1)
+            self.assertIn("nothing was checked", said[-1])
+            ask.return_value = str(new)
+            self.assertEqual(check_update.start([]), 1)
+            self.assertIn("No 'data' folder", said[-1])
+            ask.reset_mock()
+            self.assertEqual(check_update.start([str(self.folder)]), 0)
+            ask.assert_not_called()
+        store.use_root(self.folder)
+
 
 if __name__ == "__main__":
     unittest.main()

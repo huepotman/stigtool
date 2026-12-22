@@ -6414,6 +6414,7 @@ class AssessTab(ttk.Frame):
         color_tags(self.res_tree, STATUS_ROW)
         inner.add(rf, weight=3)
         self.res_tree.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
+        self.res_tree.bind("<Double-1>", lambda e: self.open_rule() if self.res_tree.identify_row(e.y) else None)
         self.next_btn = ttk.Button(self.res_tree, style="Accent.TButton")
         side = ttk.Frame(inner)
         inner.add(side, weight=2)

@@ -1,7 +1,9 @@
 """Before (or after) updating the tool: does the data of an install work the same with this version?
 
     python check_update.py "\\\\server\\share\\stigtool"     the folder that holds the 'data' folder
-    python check_update.py                               the data this copy of the tool uses
+    python check_update.py                               the data this copy of the tool uses; without any (a new
+                                                         version, just unpacked) it asks for the folder. The same
+                                                         as a double-click on this file.
 
 Only reads: it works on a temporary copy, so the install it checks is never changed. It tells whether every rule,
 group and checklist can be read, whether all saved tests still give the expected result, and which results of the
@@ -29,9 +31,46 @@ def find_data(folder):
     if pointer.exists() and store.read_pointer(pointer):
         folder = Path(store.read_pointer(pointer))
     for f in (folder / "data", folder):
-        if (f / "rules").is_dir():
+        if (f / "rules").is_dir() and not (f / "src").is_dir():  # (the tool's own folder has shipped rules, not data)
             return f
     raise SystemExit(f"No 'data' folder with rules found in {folder}")
+
+
+def ask_folder():
+    """The install to check, picked in a window; "" when there is none or it was closed."""
+    try:
+        import tkinter
+        from tkinter import filedialog
+        root = tkinter.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        try:
+            return filedialog.askdirectory(parent=root, mustexist=True,
+                                           title="Pick your install: the folder that holds the 'data' folder")
+        finally:
+            root.destroy()
+    except Exception:  # no screen
+        return ""
+
+
+def start(args):
+    """Returns the exit code. A problem is shown as one line, and stays on screen after a double-click."""
+    try:
+        if not args:
+            try:
+                find_data(ROOT)
+            except SystemExit:
+                print("This folder has no data yet. Pick the install to check in the window that opens.")
+                args = [ask_folder()]
+                if not args[0]:
+                    raise SystemExit("No folder picked: nothing was checked.")
+        main(args)
+        return 0
+    except SystemExit as e:
+        print(e)
+    except Exception as e:
+        print(f"The check could not be finished: {type(e).__name__}: {e}")
+    return 1
 
 
 def copy_for_check(data, to):
@@ -156,6 +195,7 @@ def main(args):
 if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    main(sys.argv[1:])
+    code = start(sys.argv[1:])
     if sys.stdin and sys.stdin.isatty():
         input("Press Enter to close.")
+    sys.exit(code)

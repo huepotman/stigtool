@@ -19,6 +19,26 @@ class Hurry(base.GuiCase):
         app.update()
         return app, app.assess
 
+    def test_a_double_click_on_a_result_opens_its_rule(self):
+        app, tab = self.ready()
+        tab.filter_var.set("All")
+        tab.show_results()
+        app.update()
+        key = next(k for k, c in tab.results()["controls"].items() if c["rule_id"])
+        tab.res_tree.see(key)
+        app.update()
+        with mock.patch.object(gui.RuleEditor, "open") as opened:
+            for heading in (True, False):  # the heading: nothing (it sorts); the row: its rule
+                tab.res_tree.see(key)
+                app.update()
+                x, y, w, h = tab.res_tree.bbox(key, "vuln")
+                for event in ("<ButtonPress-1>", "<ButtonRelease-1>") * 2:
+                    tab.res_tree.event_generate(event, x=x + 5, y=4 if heading else y + h // 2)
+                app.update()
+                self.assertEqual(opened.call_count, 0 if heading else 1)
+        rule = tab.results()["controls"][key]["rule_id"]
+        self.assertEqual(opened.call_args[0][3]["id"], rule)
+
     def test_the_last_apply_can_be_undone(self):
         app, tab = self.ready()
         key = tab.selected_keys()[0]
