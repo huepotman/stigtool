@@ -64,6 +64,24 @@ class Hurry(base.GuiCase):
         app.update()
         self.assertEqual(gui.text_get(tab.comment).strip(), "half a reason")
 
+    def test_the_dark_message_box_answers_like_the_one_of_windows(self):
+        app, _ = self.ready()
+        def ask(act, buttons=((True, "Yes"), (False, "No")), default=False, text="Sure?"):
+            self.on_dialog = act
+            return gui.DarkBox(app, "Title", text, list(buttons), "warning", default).answer
+        def press(name):
+            return lambda b: next(w for f in b.winfo_children() for w in f.winfo_children()
+                                  if w.winfo_class() == "TButton" and w.cget("text") == name).invoke()
+        self.assertIs(ask(press("Yes")), True)
+        self.assertIs(ask(press("No")), False)
+        keys = []
+        self.assertIsNone(ask(lambda b: keys.extend(b.bind())))
+        self.assertTrue({"y", "n"} <= set(keys), keys)
+        self.assertIsNone(ask(lambda b: b.tk.call(b.protocol("WM_DELETE_WINDOW"))))  # (it stays open)
+        ok = [("ok", "OK")]
+        self.assertEqual(ask(lambda b: b.tk.call(b.protocol("WM_DELETE_WINDOW")), ok, "ok", "line\n" * 200), "ok")
+        self.assertFalse(app.tk.eval("grab current"))
+
     def test_the_parts_of_a_result_stand_out(self):
         app, tab = self.ready()
         key = tab.selected_keys()[0]
@@ -72,10 +90,11 @@ class Hurry(base.GuiCase):
         app.update()
         d, c = tab.detail, self.app.run["results"]["LAB"]["controls"][key]
         part = lambda tag: d.get(*d.tag_ranges(tag)[:2]) if d.tag_ranges(tag) else ""
-        self.assertEqual(part("title"), f"{c['vuln_id']}  {c['title']}")
+        self.assertEqual(part("title").strip(), c["title"])
         self.assertTrue(part("head").startswith("Written to the checklist"))
-        self.assertIn(c["details"].strip().splitlines()[0], part("cli"))
-        self.assertEqual(part("act"), "")  # a comment in capitals is no warning
+        self.assertIn(c["details"].strip().splitlines()[0], part("written"))
+        self.assertIn("FIRST LINE: LOUD", part("note"))
+        self.assertFalse(d.tag_ranges("ask") or d.tag_ranges("again"))
 
     def test_the_last_apply_can_be_undone(self):
         app, tab = self.ready()

@@ -35,8 +35,18 @@ def sharp_text():
         pass  # not Windows, or an old one
 
 
+def own_taskbar_button():
+    """Without a name of its own, Windows shows the tool as Python in the taskbar, with Python's picture."""
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p("STIG.GroupAssessmentTool"))
+    except (ImportError, AttributeError, OSError):
+        pass  # not Windows
+
+
 def main():
     sharp_text()
+    own_taskbar_button()
     try:
         import store
         store.ensure_folders()

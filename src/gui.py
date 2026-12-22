@@ -17,7 +17,8 @@ import textwrap
 import time
 import tkinter as tk
 import zlib
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
+from tkinter import messagebox as windows_box
 from tkinter import font as tkfont
 from pathlib import Path
 
@@ -75,6 +76,36 @@ def text_set(widget, value, readonly=False):
         widget.restyle()
     if readonly:
         widget.configure(state="disabled")
+
+
+def text_parts(widget, parts):
+    """Fill a read-only text box with [(text, tag)]: each one a line in the style of its tag (see detail_styles), or
+    (text, tag, marker) with a marker in front."""
+    text_set(widget, "")
+    for text, tag, *marker in parts:
+        if marker:
+            widget.image_create("end", image=draw_marker(widget, marker[0], int(5 * text_scale(widget))))
+            widget.tag_add(tag, "end-2c", "end-1c")
+        widget.insert("end", text + "\n", tag)
+    widget.configure(state="disabled")
+
+
+def detail_styles(widget):
+    """The parts of the panel that explains a result."""
+    px = lambda n: int(n * text_scale(widget))
+    for tag, colour in (("ask", INFO_BG), ("again", WARN_BG)):
+        widget.tag_configure(tag, background=colour, spacing1=px(5), spacing3=px(5), lmargin1=px(8), lmargin2=px(8),
+                             lmargincolor=colour)
+    widget.tag_configure("strong", font=STRONG)
+    widget.tag_configure("title", font=SUBTITLE, spacing1=px(8), spacing3=px(1))
+    widget.tag_configure("meta", foreground=MUTED, spacing3=px(4))
+    widget.tag_configure("head", font=STRONG, foreground=HEADING, spacing1=px(10), spacing3=px(3))
+    widget.tag_configure("device", font=STRONG, spacing1=px(4))
+    widget.tag_configure("why", lmargin1=px(20), lmargin2=px(20))
+    widget.tag_configure("note", spacing1=px(4))
+    widget.tag_configure("written", font=MONO, background=SUBGROUP_BG, lmargin1=px(8), lmargin2=px(8))
+    widget.tag_configure("small", foreground=MUTED, spacing1=px(10))
+    widget.tag_raise("sel")
 
 
 def config_wrap(widget, stripes=True):
@@ -514,6 +545,88 @@ def search_later(widget, var, refresh):
             widget.after_cancel(waiting.pop())
         waiting.append(widget.after(250, lambda: (waiting.clear(), refresh())))
     var.trace_add("write", changed)
+
+
+class DarkBox(Window):
+    """A message box in the dark look: those of Windows are always white. It works the same: Enter presses the marked
+    button, the arrow keys go to the other one, Y and N answer, Ctrl+C copies the text, and a Yes/No question has to
+    be answered (Escape and the X do nothing)."""
+    MARKER = {"error": "bad", "warning": "warn", "info": "info", "question": "info"}
+
+    def __init__(self, parent, title, text, buttons, icon, default):
+        super().__init__(parent)
+        self.title(title or "")
+        self.transient(parent)
+        self.answer, scale = None, text_scale(self)
+        row = ttk.Frame(self)
+        row.pack(side="bottom", anchor="e", padx=int(16 * scale), pady=int(14 * scale))
+        made = {}
+        for value, name in buttons:
+            made[value] = b = ttk.Button(row, text=name, command=lambda v=value: self.close(v),
+                                         style="Accent.TButton" if value == default else "TButton")
+            b.pack(side="left", padx=(8, 0))
+            b.bind("<Left>", lambda e: e.widget.tk_focusPrev().focus_set())
+            b.bind("<Right>", lambda e: e.widget.tk_focusNext().focus_set())
+            if len(buttons) > 1:
+                self.bind(f"<Key-{name[0].lower()}>", lambda e, v=value: self.close(v))
+        tk.Label(self, image=draw_marker(self, self.MARKER.get(icon, "info"))).pack(
+            side="left", anchor="n", padx=(int(18 * scale), 0), pady=int(20 * scale))
+        if text.count("\n") + len(text) / 80 > 24:  # too long for a small screen
+            body = ScrolledText(self, wrap="word", font=UI_FONT, width=84, height=22)
+            text_set(body, text, readonly=True)
+        else:
+            body = tk.Label(self, text=text, font=UI_FONT, justify="left", anchor="w", wraplength=int(480 * scale))
+        body.pack(side="left", fill="both", expand=True, padx=(int(12 * scale), int(20 * scale)), pady=(int(18 * scale), 4))
+        self.bind("<Control-c>", lambda e: (self.clipboard_clear(), self.clipboard_append(f"{title}\n\n{text}")))
+        values = [v for v, _ in buttons]
+        self.protocol("WM_DELETE_WINDOW", lambda: self.close(False if False in values else values[0])
+                      if "Yes" not in [n for _, n in buttons] else None)
+        made[default].focus_set()
+        if icon in ("error", "warning"):
+            self.bell()
+        show_modal(self, parent)
+
+    def close(self, value):
+        self.answer = value
+        self.destroy()
+
+
+class messagebox:
+    """tkinter.messagebox; in the dark look with boxes of its own."""
+
+    @staticmethod
+    def show(kind, title, message, buttons, icon, default, options):
+        if look.LOOK != "dark":
+            return getattr(windows_box, kind)(title, message, **options)
+        try:
+            parent = (options.get("parent") or tk._default_root).winfo_toplevel()
+            if parent.winfo_viewable():
+                return DarkBox(parent, title, str(message), buttons, options.get("icon", icon), default).answer
+        except (tk.TclError, AttributeError):  # the window it belongs to is gone
+            options.pop("parent", None)
+        return getattr(windows_box, kind)(title, message, **options)
+
+    @classmethod
+    def showinfo(cls, title=None, message=None, **options):
+        return cls.show("showinfo", title, message, [("ok", "OK")], "info", "ok", options)
+
+    @classmethod
+    def showwarning(cls, title=None, message=None, **options):
+        return cls.show("showwarning", title, message, [("ok", "OK")], "warning", "ok", options)
+
+    @classmethod
+    def showerror(cls, title=None, message=None, **options):
+        return cls.show("showerror", title, message, [("ok", "OK")], "error", "ok", options)
+
+    @classmethod
+    def askyesno(cls, title=None, message=None, **options):
+        return bool(cls.show("askyesno", title, message, [(True, "Yes"), (False, "No")], "question",
+                             options.get("default") != "no", options))
+
+    @classmethod
+    def askokcancel(cls, title=None, message=None, **options):
+        return bool(cls.show("askokcancel", title, message, [(True, "OK"), (False, "Cancel")], "question",
+                             options.get("default") != "cancel", options))
 
 
 def ask_text(parent, title, prompt):
@@ -989,6 +1102,7 @@ class App(tk.Tk):
         left, top, w, h = screen_area(self)  # still usable snapped to half of a 1920x1080 screen at 125% scaling
         self.minsize(min(760, w), min(560, h))
         apply_theme(self)
+        look.app_icon(self)
         self.tips = Tips(self)
 
         self.run, self.run_mtime = None, None
@@ -6480,13 +6594,7 @@ class AssessTab(ttk.Frame):
         act.pack(side="bottom", fill="x", pady=4)
         self.detail = ScrolledText(side, height=14, wrap="word", font=UI_FONT, padx=6, pady=3)
         self.detail.pack(fill="both", expand=True)
-        self.detail.tag_configure("act", font=STRONG, foreground=WARN)
-        self.detail.tag_configure("title", font=STRONG)
-        self.detail.tag_configure("meta", foreground=MUTED)
-        self.detail.tag_configure("head", font=STRONG, foreground=HEADING)
-        self.detail.tag_configure("cli", font=MONO)
-        self.detail.tag_configure("device", font=STRONG)
-        self.detail.tag_raise("sel")
+        detail_styles(self.detail)
         ttk.Label(act, text="Final result:").grid(row=0, column=0, sticky="w")
         self.final_var = tk.StringVar()
         self.final_box = ttk.Combobox(act, textvariable=self.final_var, state="readonly", width=30)
@@ -6535,11 +6643,12 @@ class AssessTab(ttk.Frame):
         self.waiting = False  # a script was copied and its output not imported yet
         # (run, group) -> (what was written, all of it finished?), on this PC
         self.wrote = {(r, g): (then, whole) for r, g, then, whole in saved_wrote()}
-        self.written = ttk.Frame(step4)  # 'Last written: <folder> - Open folder', shown after writing
-        self.written_label = fit_text(ttk.Label(self.written, text="", foreground=GOOD,
-                                                font=STRONG))
+        self.written = tk.Frame(step4)  # 'Last written: <folder> - Open folder', shown after writing
+        self.written_mark = tk.Label(self.written)
+        self.written_mark.pack(side="left", padx=(8, 0))
+        self.written_label = fit_text(tk.Label(self.written, text="", fg=INK, anchor="w", font=UI_FONT))
         self.written_btn = ttk.Button(self.written, text="Open folder")
-        self.written_btn.pack(side="right", padx=6)
+        self.written_btn.pack(side="right", padx=6, pady=4)
         self.written_label.pack(side="left", fill="x", expand=True, padx=6)
         self.bind("<Configure>", lambda e: self.arrange() if e.widget is self else None)
 
@@ -7040,54 +7149,45 @@ class AssessTab(ttk.Frame):
                  "them.", ""] + [f"{c['vuln_id']}  {assess.result_label(c)}  {c['title']}" for c in sel]), readonly=True)
             return
         c = sel[0]
-        lines, head, failing = [], None, []
+        lines, lead = [], ""  # see text_parts
         why = assess.review_reasons(c)
         if why:
-            lines += ["CONFIRM THIS RESULT AGAIN: " + " ".join(why), "Check it, then click Apply.", ""]
+            lead = "CONFIRM THIS RESULT AGAIN"
+            lines.append((f"{lead}: {' '.join(why)} Check it, then click Apply.", "again"))
         elif assess.needs_decision(c):
-            lines += ["NEEDS YOUR DECISION"]
+            lead = "NEEDS YOUR DECISION"  # (what to do stands under Apply)
+            lines.append((lead, "ask"))
+        lines += [(c["title"], "title"), (f"{c['vuln_id']}  \u00b7  {c['rule_ver']}  \u00b7  {c['severity']}  \u00b7  "
+                                          f"{c['family']}", "meta")]
         if c["reviewer_changed"] or c.get("reviewer_comment"):
             by = f" ({c['decided_by']}, {c.get('decided_at', '')[:16].replace('T', ' ')})" if c.get("decided_by") else ""
-            lines += [f"Reviewer{by}: final {assess.label(c['final'])} - {c.get('reviewer_comment', '')}", ""]
+            lines += [(f"Reviewer{by}: final {assess.label(c['final'])} - {c.get('reviewer_comment', '')}", "note")]
         if assess.is_expected_open(c):
-            lines += ["EXPECTED FINDING: the rule marks Open as intentional for this check.", ""]
+            lines += [("EXPECTED FINDING: the rule marks Open as intentional for this check.", "note")]
         empty = [h for h, r in c["per_device"].items() if r.get("no_sections") and r["status"] == "not_a_finding"]
         if empty:
-            lines += [f"NOTHING WAS CHECKED ON: {', '.join(empty[:8])}{'...' if len(empty) > 8 else ''}. The rule found no "
-                      "section or port to look at, and it says that this counts as a pass.", ""]
-        title = "\n".join(lines + [""]).count("\n") + 1  # its line in the box (a comment can have several)
-        lines += [f"{c['vuln_id']}  {c['title']}", f"({c['family']}, {c['rule_ver']}, severity {c['severity']})", ""]
+            lines += [(f"NOTHING WAS CHECKED ON: {', '.join(empty[:8])}{'...' if len(empty) > 8 else ''}. The rule found no "
+                       "section or port to look at, and it says that this counts as a pass.", "note", "warn")]
         if c["rule_id"]:
             failing = [(h, r) for h, r in c["per_device"].items() if r["status"] in ("open", "not_reviewed")]
-            for h, r in failing[:5]:  # (a reason is one line)
-                lines.append(f"{h}: {assess.label(r['status'])} - {self.short_reason(r)}")
+            for h, r in failing[:5]:
+                lines += [(f"{h}: {assess.label(r['status'])}", "device", STATUS_ROW[r["status"]]),
+                          (self.short_reason(r), "why")]
             if len(failing) > 5:
-                lines.append(f"... and {len(failing) - 5} more device(s), below")
+                lines.append((f"... and {len(failing) - 5} more device(s), below", "why"))
             field = assess.FIELD_LABELS[self.app.settings["text_placement"].get(c["final"] or "", "comments")]
             prefix = assess.outcome_prefix(c)
-            lines += ["", f"Written to the checklist ({field}):"]
-            head = "\n".join(lines).count("\n") + 1
-            lines += ([prefix, ""] if prefix else []) + [c["details"]]
+            lines += [(f"Written to the checklist ({field})", "head"),
+                      (((prefix + "\n\n") if prefix else "") + c["details"].rstrip("\n"), "written")]
         else:
-            lines.append("There is no rule for this check in this group, so the tool did not check it. The checklist keeps "
-                         f"its current value ({STATUS_LABELS.get(c.get('template_status'), '?')}) unless you set a final "
-                         "result here.")
-        foot = "\n".join(lines).count("\n") + 2
-        lines += ["", "Open = failed the check. Not a Finding = passed. Not Applicable = does not apply to these "
-                  "devices. Not Reviewed = could not be checked."]
-        text_set(self.detail, "\n".join(lines), readonly=True)
-        for n, line in enumerate("\n".join(lines).split("\n")[:title - 1], 1):
-            if line.split(":")[0] in ("CONFIRM THIS RESULT AGAIN", "NEEDS YOUR DECISION", "EXPECTED FINDING",
-                                      "NOTHING WAS CHECKED ON"):
-                self.detail.tag_add("act", f"{n}.0", f"{n}.{len(line.split(':')[0])}")
-        self.detail.tag_add("title", f"{title}.0", f"{title}.end")
-        self.detail.tag_add("meta", f"{title + 1}.0", f"{title + 1}.end")
-        self.detail.tag_add("meta", f"{foot}.0", "end")
-        for n, (h, r) in enumerate(failing[:5], title + 3):
-            self.detail.tag_add("device", f"{n}.0", f"{n}.{len(h) + 2 + len(assess.label(r['status']))}")
-        if head:
-            self.detail.tag_add("head", f"{head}.0", f"{head}.end")
-            self.detail.tag_add("cli", f"{head + 1}.0", f"{foot}.0")
+            lines.append(("There is no rule for this check in this group, so the tool did not check it. The checklist keeps "
+                          f"its current value ({STATUS_LABELS.get(c.get('template_status'), '?')}) unless you set a final "
+                          "result here.", "note"))
+        lines.append(("Open = failed the check. Not a Finding = passed. Not Applicable = does not apply to these "
+                      "devices. Not Reviewed = could not be checked.", "small"))
+        text_parts(self.detail, lines)
+        if lead:
+            self.detail.tag_add("strong", "1.0", f"1.{len(lead)}")
         self.loaded = (assess.label(c["final"]), (c.get("reviewer_comment") or "").strip(), c["recommended"])
         final, comment, recommended = self.pending.get(self.shown, (None, self.loaded[1], c["recommended"]))
         # A result picked for another recommendation than the one shown now is not kept, the comment is
@@ -7605,8 +7705,11 @@ class AssessTab(ttk.Frame):
         review = [f.name for f in folders if f.name.endswith("_REVIEW_REQUIRED")]
         left = [g for g in sorted(run["results"]) if (run["id"], g) not in self.wrote]
         self.app.steps.refresh()
+        colour = WARN_BG if missing or review else GOOD_BG
+        for part in (self.written, self.written_mark, self.written_label):
+            part.configure(background=colour)
+        self.written_mark.configure(image=draw_marker(self, "warn" if missing or review else "good"))
         self.written_label.configure(
-            foreground=BAD if missing or review else GOOD,
             text=f"Last written {store.now()[11:16]}: {len(files)} checklist(s)"
                  + (f" (NOT written: {', '.join(missing[:3])})" if missing else "") + " in "
                  + (folders[0].name if len(folders) == 1 else f"{len(folders)} folders under {where}")
@@ -7615,6 +7718,8 @@ class AssessTab(ttk.Frame):
         self.written_btn.configure(command=lambda: open_folder(where))
         if not self.written.winfo_manager():
             self.written.pack(fill="x", pady=(0, 4))
+        if not (missing or review or failed):
+            return  # all is well: the green line says it, with its 'Open folder'
         head = ([f"NOT written: {', '.join(missing)} - the blank {checklist.FORMAT_LABELS[fmt]} file was never imported.", ""]
                 if missing else []) + [f"Written to:\n{where}", "",
                 f"{len(files)} checklist file(s):"] + [f"   {f.parent.name if len(folders) > 1 else ''}"
@@ -7623,8 +7728,8 @@ class AssessTab(ttk.Frame):
             head += ["", "Some checks are still Not Reviewed, need your decision, or have to be confirmed again, so the folder name ends "
                          "in _REVIEW_REQUIRED. Finish them here or in STIG Viewer before submitting."]
         if len(head) + len(report) > 30:
-            ImportReport(self, "\n".join(head) + "\n\nDetails:\n" + "\n".join(report), title="Written, but not complete" if missing or review else "Checklist packages written")
-        elif messagebox.askyesno("Written, but not complete" if missing or review else "Checklist package written", "\n".join(head) + "\n\nDetails:\n" + "\n".join(report)
+            ImportReport(self, "\n".join(head) + "\n\nDetails:\n" + "\n".join(report), title="Written, but not complete")
+        elif messagebox.askyesno("Written, but not complete", "\n".join(head) + "\n\nDetails:\n" + "\n".join(report)
                                  + "\nOpen the folder now?", parent=self):
             open_folder(where)
 

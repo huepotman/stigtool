@@ -118,9 +118,9 @@ again)** means a result was changed after its checklist was written.
    before writing if anything is still not applied. *Not automated (left as is)* means there is no rule for that
    check, so the checklist keeps its current value unless you set one.
 4. **Write:** type your full name in **Reviewer (full name)** (it is written into the checklist and remembered on
-   this PC) and click **Write checklist package for <GROUP>**. A window says where the package was written and
-   lists the checklist files, and offers to open the folder; the line under the button keeps showing the last
-   package written, with an **Open folder** button. The package lands in `output/<GROUP>_<date>/`, and its
+   this PC) and click **Write checklist package for <GROUP>**. A green line under the button says where the
+   package was written, with an **Open folder** button. If something is missing or not finished, the line is yellow and
+   a window says what. The package lands in `output/<GROUP>_<date>/`, and its
    `group_assessment_summary.txt` states per STIG how many controls were automated, manual, or not built, and the
    results. If results still need a decision, or a blank checklist is missing, the tool says so first, and the folder name ends in
    `_REVIEW_REQUIRED`. *Assessment > Write checklist packages for ALL groups* does every group at once.

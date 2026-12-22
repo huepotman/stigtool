@@ -28,7 +28,7 @@ class Review(GuiCase):
         def ask(title, text, **kw):
             self.boxes.append((title, text, kw.get("default")))
             return self.answers.get(title, True)
-        self.patch(messagebox, "askyesno", ask)
+        self.patch(gui.messagebox, "askyesno", ask)
 
     def controls(self):
         return self.app.run["results"]["LAB"]["controls"]

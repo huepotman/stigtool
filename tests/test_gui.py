@@ -77,7 +77,7 @@ class GuiCase(unittest.TestCase):
             def answer(title=None, message=None, _name=name, _default=default, **_):
                 self.said.append((_name, title, message))
                 return self.answers.get(title, _default)
-            self.patch(messagebox, name, answer)
+            self.patch(gui.messagebox, name, answer)
         self.patch(gui, "screen_area", lambda w: (0, 0, self.size[0], self.size[1] - 40))
         self.dialogs, self.errors = [], []
         self.on_dialog = lambda d: None

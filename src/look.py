@@ -169,6 +169,23 @@ def icon(widget, name, colour):
     return root.icons[name, colour]
 
 
+def app_icon(root):
+    """The picture of the tool in the title bar and the taskbar: the shield of the Harden page, white on blue."""
+    sizes = []
+    for n in (16, 20, 24, 32, 48):
+        k = n / 20
+        shield = [(x * k, y * k) for x, y in ((10, 3), (15.5, 5.2), (15.5, 10), (13.8, 13.8), (10, 17), (6.2, 13.8),
+                                              (4.5, 10), (4.5, 5.2), (10, 3))]
+        tick = [(x * k, y * k) for x, y in ((7.3, 9.9), (9.3, 11.9), (12.9, 7.6))]
+        sizes.append(paint(root, n, n, [box(0, 0, n, n, n * .2, "#0060b5"), line(shield, 1.5 * k, "#ffffff"),
+                                        line(tick, 1.9 * k, "#ffffff")]))
+    root.app_icon = sizes  # Tk forgets a picture nobody holds on to
+    try:
+        root.iconphoto(True, *reversed(sizes))
+    except tk.TclError:
+        pass  # the feather of Tk stays
+
+
 def draw_marker(widget, kind, gap=0):
     """A small round marker as an image (gap: empty space after it). Drawn here, with smooth edges, so no picture
     files are needed."""
@@ -187,6 +204,7 @@ def draw_marker(widget, kind, gap=0):
         "draft": (ACCENT, False, [(.4, .5, .6, .5), (.5, .4, .5, .6)]),        # dot in a ring
         "empty": (RING, False, []),                                          # ring
         "blank": ("#ffffff", None, []),                                           # keeps names lined up
+        "info": (ACCENT, True, [(.5, .27, .5, .28), (.5, .46, .5, .74)]),         # the letter i
         "now": (ACCENT, True, [(.42, .3, .62, .5), (.62, .5, .42, .7)]),          # arrow
     }[kind]
     size, fine = int(round(15 * text_scale(widget))), 4
