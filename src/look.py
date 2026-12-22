@@ -451,6 +451,7 @@ def apply_theme(root):
 
     # Keyboard: Enter presses the button that has the focus; Tab leaves a text box instead of typing a tab
     root.bind_class("TButton", "<Return>", lambda e: (e.widget.invoke(), "break")[-1])
+    root.bind_class("TButton", "<Control-Return>", lambda e: "break")  # a second Ctrl+Enter (Apply) must not press 'Write'
     for kind in ("TRadiobutton", "TCheckbutton"):  # those that look like buttons too: sidebar, result chips...
         root.bind_class(kind, "<Return>", lambda e: (e.widget.invoke(), "break")[-1]
                         if str(e.widget.cget("style")).endswith("Toolbutton") else None)

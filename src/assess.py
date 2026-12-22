@@ -66,10 +66,27 @@ def review_reasons(c):
     if c.get("stig_changed") and (c.get("decided") or {}).get("check_hash") != c.get("check_hash"):
         out.append("DISA changed the check text after this rule was last reviewed, so the rule may be checking the "
                    "wrong thing.")
-    if c.get("recheck"):
+    before = (c.get("decided") or {}).get("before")
+    if c.get("recheck") and before:
+        now, then = result_label({**c, "final": c["recommended"]}), result_label({**c, "final": before.get("recommended")})
+        more = [d.rsplit(":", 1)[0] for d in store.decision_basis(c)["devices"] if d not in before.get("devices", [])]
+        out.append(f"Comment brought over from run {before.get('run', '?')}, where the result was {label(before.get('final'))}"
+                   + (f" (by {before['by']})" if before.get("by") else "") + ". "
+                   + (f"The tool found {then} then and finds {now} now: does the comment still fit?" if then != now else
+                      f"Same result now, but not on the same devices. New: {', '.join(more[:6])}{'...' if len(more) > 6 else ''}." if more
+                      else "Nothing new fails now."))
+    elif c.get("recheck"):
         out.append("The recommended result, which devices fail, or the STIG's check text changed after the reviewer "
                    "decided this.")
     return out
+
+
+def comment_misfit(c):
+    """The result the reviewer's comment was written for (also in the run it was brought over from), when it is not the
+    result now and that was not confirmed yet; else None."""
+    decided = (c.get("decided") or {}) if c.get("recheck") and (c.get("reviewer_comment") or "").strip() else {}
+    then = (decided.get("before") or decided).get("final")
+    return then if then != c.get("final") else None
 
 
 def decision(c, final, comment):
@@ -407,7 +424,10 @@ def carry_decisions(old_run, run):
             c.update(reviewer_comment=prev.get("reviewer_comment", ""), recheck=True,
                      final=prev["final"] if same else c["recommended"],
                      reviewer_changed=bool(same and prev.get("reviewer_changed")))
-            c["decided"] = {"recommended": c["recommended"], "final": c["final"]}
+            earlier = (prev.get("decided") or {}).get("before") if prev.get("recheck") else None  # (never confirmed there)
+            c["decided"] = {"recommended": c["recommended"], "final": c["final"], "before": earlier or {
+                "run": old_run.get("id"), "final": prev["final"], "recommended": prev["recommended"],
+                "by": prev.get("decided_by"), "devices": store.decision_basis(prev)["devices"]}}
             n += 1
     return n
 

@@ -110,7 +110,10 @@ again)** means a result was changed after its checklist was written.
    Not Reviewed results nobody has looked at yet. Choose *Show: Everything* to see all of them, or *Typed but not
    applied* to find comments you still have to Apply. For each one, type
    why in **Reviewer comment** and click **Apply** (the list then moves on to the next one). **Alt+Down** / **Alt+Up** go to the
-   next / previous result without deciding, and **Use my last comment** puts the comment of your last Apply in the box.
+   next / previous result without deciding, and **Use my last comment** (**Alt+L**) puts the comment of your last Apply in the box.
+   **Shift+Down** / **Shift+Up** select several results. **Find** (**Ctrl+F**) takes a Vuln ID, a word of the title or comment, or a
+   device name: then it lists what is Open or Not Reviewed on that device. Double-click a device in the device list for the same.
+   A brought-over comment that was written for another result shows *Was Open* (or another result) under *Your decision*.
    Steps 1-2 and the device list are folded away once there are results; the buttons at the top right bring them back.
    With several results selected, *Keep each one's result* is preset: Apply then only writes the comment.
    - **To agree,** keep the result as it is. It then stops counting as "needs your decision".
