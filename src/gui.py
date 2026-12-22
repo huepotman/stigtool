@@ -3257,14 +3257,22 @@ class AiHandoffDialog(tk.Toplevel):
                       "IP addresses and descriptions are not - check the prompt (Preview) before sending it, and "
                       "use made-up examples if the output is sensitive.").pack(fill="x", padx=8, pady=(8, 0))
 
-        one = ttk.LabelFrame(self, text=" 1. Describe what you want and copy the prompt ", padding=6)
-        one.pack(fill="both", expand=True, padx=8, pady=6)
+        # grids: in a short window only the rows with a weight (the text boxes) shrink, never the buttons
+        body = ttk.Frame(self)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        for r in (0, 1):
+            body.rowconfigure(r, weight=1)
+        one = ttk.LabelFrame(body, text=" 1. Describe what you want and copy the prompt ", padding=6)
+        one.grid(row=0, column=0, sticky="nsew", padx=8, pady=6)
+        one.columnconfigure(0, weight=1)
+        one.rowconfigure(2, weight=1)
         ttk.Label(one, text="What should the rule check? Plain words, e.g. 'every port that is not an uplink, "
-                            "downlink or trusted port must have dot1x, or be shut down in vlan 2':").pack(anchor="w")
+                            "downlink or trusted port must have dot1x, or be shut down in vlan 2':").grid(sticky="w")
         self.goal = tk.Text(one, height=3, wrap="word", font=("Segoe UI", 10))
-        self.goal.pack(fill="x", pady=(2, 6))
+        self.goal.grid(row=1, sticky="we", pady=(2, 6))
         ex = ttk.Frame(one)
-        ex.pack(fill="both", expand=True)
+        ex.grid(row=2, sticky="nsew")
         ex.columnconfigure(0, weight=1)
         ex.columnconfigure(1, weight=1)
         ex.rowconfigure(1, weight=1)
@@ -3276,7 +3284,7 @@ class AiHandoffDialog(tk.Toplevel):
         self.bad = tk.Text(ex, height=7, wrap="none", font=MONO)
         self.bad.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
         opts = ttk.Frame(one)
-        opts.pack(fill="x", pady=(6, 0))
+        opts.grid(row=3, sticky="we", pady=(6, 0))
         editor.store_sample()
         self.samples = {c: t for c, t in editor.sample.items() if c in editor.commands() and t.strip()}
         lines = sum(len(engine.split_lines(t)) for t in self.samples.values())
@@ -3293,12 +3301,15 @@ class AiHandoffDialog(tk.Toplevel):
         ttk.Button(opts, text="Preview prompt...", command=self.preview).pack(side="right")
         ttk.Button(opts, text="Copy prompt", style="Accent.TButton", command=self.copy).pack(side="right", padx=6)
 
-        two = ttk.LabelFrame(self, text=" 2. Paste the AI's answer and check it ", padding=6)
-        two.pack(fill="both", expand=True, padx=8, pady=(0, 6))
+        two = ttk.LabelFrame(body, text=" 2. Paste the AI's answer and check it ", padding=6)
+        two.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 6))
+        two.columnconfigure(0, weight=1)
+        for r in (0, 2):
+            two.rowconfigure(r, weight=1)
         self.reply = tk.Text(two, height=7, wrap="none", font=MONO)
-        self.reply.pack(fill="both", expand=True)
+        self.reply.grid(row=0, sticky="nsew")
         row = ttk.Frame(two)
-        row.pack(fill="x", pady=4)
+        row.grid(row=1, sticky="we", pady=4)
         ttk.Button(row, text="Check answer", command=self.check).pack(side="left")
         self.add_mine = tk.BooleanVar(value=True)
         self.add_ai_tests = tk.BooleanVar(value=True)
@@ -3307,7 +3318,7 @@ class AiHandoffDialog(tk.Toplevel):
         ttk.Checkbutton(row, text="Add the AI's test samples (named 'AI: ...')",
                         variable=self.add_ai_tests).pack(side="left", padx=(12, 0))
         self.result = ScrolledText(two, height=9, wrap="word", font=("Segoe UI", 10))
-        self.result.pack(fill="both", expand=True)
+        self.result.grid(row=2, sticky="nsew")
         self.result.tag_configure("bad", foreground="#b00020")
         self.result.tag_configure("head", font=("Segoe UI", 10, "bold"))
         text_set(self.result, "The checked answer appears here: each condition in plain words, and anything "

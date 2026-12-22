@@ -103,7 +103,7 @@ class GuiCase(unittest.TestCase):
         with mock.patch.object(gui, "apply_theme", scaled):
             app = gui.App()
         app.report_callback_exception = lambda *e: self.errors.append("".join(traceback.format_exception(*e)))
-        app.geometry(f"{self.size[0]}x{self.size[1] - 40}+0+0")
+        app.geometry(f"{self.size[0] - 16}x{self.size[1] - 40 - int(45 * self.scaling)}+0+0")  # title, menu
         app.update()
         self.addCleanup(self.stop, app)
         self.app = app
@@ -132,16 +132,18 @@ class GuiCase(unittest.TestCase):
             return next((o for o in options if o.startswith(start)), None)
         self.patch(gui, "ask_choice", ask)
 
-    def buttons_in_view(self, window):
+    def buttons_in_view(self, window, part=None):
         window.update()
         x, y, w, h = window.winfo_rootx(), window.winfo_rooty(), window.winfo_width(), window.winfo_height()
         self.assertLessEqual(y + h, self.size[1] - 40, f"{window.title()} ends below the taskbar")
         self.assertLessEqual(x + w, self.size[0], f"{window.title()} is wider than the screen")
-        todo, found = [window], 0
+        todo, found = [part or window], 0
         while todo:
             for c in todo.pop().winfo_children():
                 if isinstance(c, (tk.Canvas, tk.Toplevel)):
                     continue  # a canvas scrolls: what is in it can be reached
+                if not c.winfo_manager() and not isinstance(c, ttk.Button):
+                    continue  # kept back on purpose until it is needed
                 todo.append(c)
                 if isinstance(c, ttk.Button) and c.winfo_manager():
                     found += 1
@@ -163,6 +165,12 @@ class WindowSizes(GuiCase):
                               "rule_choices": {}})
         app.reload()
         self.on_dialog = self.buttons_in_view
+        for mode in ("setup", "run"):
+            app.mode.set(mode)
+            app.show_mode()
+            for tab in app.modes[mode]:
+                app.nb.select(tab)
+                self.buttons_in_view(app, tab)
         gui.PlacementDialog(app)
         gui.PortRolesDialog(app)
         gui.GroupDialog(app, None)
@@ -178,6 +186,9 @@ class WindowSizes(GuiCase):
             window.destroy()
         rule = app.rule_by_id(self.ids[0])
         editor = gui.RuleEditor(app, NDM, app.index[NDM]["controls"][rule["vuln_id"]], rule, lambda *a: None)
+        editor.state("normal")
+        editor.geometry(f"{self.size[0] - 16}x{self.size[1] - 40 - int(45 * self.scaling)}+0+0")  # title, menu
+        self.buttons_in_view(editor)
         handoff = gui.AiHandoffDialog(editor)
         self.buttons_in_view(handoff)
         handoff.destroy()
