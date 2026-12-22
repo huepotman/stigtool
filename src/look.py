@@ -338,7 +338,7 @@ def apply_theme(root):
     # sidebar, result chips, steps, links
     style.configure("Side.TFrame", background=SIDE_BG)
     style.configure("Side.TLabel", background=SIDE_BG, foreground=MUTED, font=STRONG)
-    flat = shape(SIDE_BG)
+    flat = shape(SIDE_BG, under=SIDE_BG)
     here = [box(0, 0, px(32), px(20), px(4), "#dfe6ee"), box(0, px(4), px(3), px(16), px(1.5), ACCENT)]
     chosen = paint(root, px(32), px(20), here, SIDE_BG)
     at_keys = paint(root, px(32), px(20), [box(0, 0, px(32), px(20), px(4), ACCENT)] + [

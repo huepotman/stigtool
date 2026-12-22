@@ -614,7 +614,7 @@ class FlowFrame(ttk.Frame):
 
     def __init__(self, parent, **kw):
         super().__init__(parent, **kw)
-        self.items = []
+        self.items, self.one_row = [], False  # one_row: what does not fit is left out
         self.bind("<Configure>", lambda e: self.reflow())
 
     def show(self, widgets):
@@ -637,6 +637,9 @@ class FlowFrame(ttk.Frame):
         x = y = row_h = 0
         for w, (left, right) in self.items:
             need = w.winfo_reqwidth() + left + right
+            if x and x + need > width and self.one_row:
+                w.place_forget()
+                continue
             if x and x + need > width:
                 x, y, row_h = 0, y + row_h + 2, 0
             w.place(x=x + left, y=y)
@@ -5934,6 +5937,7 @@ class AssessTab(ttk.Frame):
         fb.pack(side="left", padx=4)
         fb.bind("<<ComboboxSelected>>", lambda e: self.show_results())
         self.chips = FlowFrame(bar)  # how many there are of each result; a click lists them
+        self.chips.one_row = True  # (the Show box has all of them)
         self.chips.pack(side="left", fill="x", expand=True, padx=(10, 0))
         self.chip = {}
         for text, kind in self.CHIPS.items():
