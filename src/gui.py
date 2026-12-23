@@ -131,11 +131,27 @@ def config_wrap(widget, stripes=True):
     return widget
 
 
-def fit_text(label, pad=10):
+def fit_text(label, pad=10, least=0):
     """Re-wrap a label to the width it is actually given, so long text flows onto more lines instead of being cut
-    off when the window or pane is narrow. Pack the label with fill="x" (and expand=True when side="left")."""
+    off when the window or pane is narrow. Pack the label with fill="x" (and expand=True when side="left"). least: with
+    less room than this it is one line, cut off - not a tower of single words that pushes all else out of the window."""
     label.configure(justify="left")
-    label.bind("<Configure>", lambda e: label.configure(wraplength=max(e.width - pad, 60)), add="+")
+    now, unseen = [0], set()  # the width it is wrapped for; the ones it had while it was not on the screen
+
+    def fit(_=None):
+        width = label.winfo_width()
+        if label.winfo_viewable():
+            unseen.clear()
+        elif width in unseen and width > now[0]:
+            # On a page that is not shown, Tk moves the divider of two panes when a text in them wraps differently. That
+            # gives the text another width, and so on without end. So there it does not go back to a larger width.
+            return
+        else:
+            unseen.add(width)
+        now[0] = width
+        label.configure(wraplength=max(width - pad, 60) if width >= least else 0)
+    label.bind("<Expose>", lambda e: fit() if now[0] != label.winfo_width() else None, add="+")
+    label.bind("<Configure>", fit, add="+")
     return label
 
 
@@ -589,7 +605,8 @@ class DarkBox(Window):
             b.bind("<FocusIn>", lambda e: [w.configure(style="Accent.TButton" if w is e.widget else "TButton")
                                            for w in made.values()])  # blue = what Enter presses
             if len(buttons) > 1:
-                self.bind(f"<Key-{name[0].lower()}>", lambda e, v=value: self.close(v))
+                for key in (name[0].lower(), name[0]):  # (the capital: Caps Lock is on)
+                    self.bind(f"<Key-{key}>", lambda e, v=value: self.close(v))
         tk.Label(self, image=draw_marker(self, self.MARKER.get(icon, "info"))).pack(
             side="left", anchor="n", padx=(int(18 * scale), 0), pady=int(20 * scale))
         if text.count("\n") + len(text) / 80 > 24:  # too long for a small screen
@@ -1183,6 +1200,7 @@ class App(tk.Tk):
         # Teammates may have changed things: re-read the shared data whenever a tab is opened.
         self.nb.bind("<<NotebookTabChanged>>", lambda e: (self.show_page(), self.reload()))
         self.bind("<F5>", lambda e: self.reload())
+        self.bind("<FocusIn>", lambda e: self.after(50, self.leave_hidden), add="+")  # also after a window was closed
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):  # scrolling past a dropdown must not change it
             self.unbind_class("TCombobox", event)
@@ -1315,11 +1333,21 @@ class App(tk.Tk):
         name = next(n for n in Sidebar.PAGES if getattr(self, n) is tab)
         self.page.set(name)
         self.title_label.configure(text=Sidebar.PAGES[name].lstrip("1234 "))
+        self.leave_hidden()
         mode = "run" if tab in self.modes["run"] else "setup"
         self.mode.set(mode)
         if store.load_my_view().get("mode") != mode:
             store.save_my_view({"mode": mode})
         self.show_next_step()
+
+    def leave_hidden(self):
+        """What is not on the screen does not keep the keyboard: Ctrl+Enter would save a decision that nobody sees."""
+        now = str(self.tk.call("focus"))  # (not focus_get(): that fails on an open dropdown list)
+        if now in ("", ".") or not self.winfo_viewable() or str(self.tk.call("winfo", "toplevel", now)) != ".":
+            return
+        button = self.side.buttons.get(self.page.get())
+        if button and not self.tk.getboolean(self.tk.call("winfo", "viewable", now)) and button.winfo_viewable():
+            button.focus_set()
 
     def show_next_step(self):
         """While something is missing, the line next to the title says what to do next."""
@@ -5061,15 +5089,14 @@ class ConditionDialog(Window):
         for name in split["roles"]:  # a role the rule uses that is no longer a team role: keep it visible
             self.role_vars.setdefault(name, tk.BooleanVar(value=True))
         self.skip_shut = tk.BooleanVar(value=split["skip_shut"])
-        ports = ttk.Frame(f)
+        ports = FlowFrame(f)  # a team can have many roles of its own
         self.w_port_mode = ttk.Combobox(ports, textvariable=self.port_mode, values=list(PORT_MODES.values()),
                                         state="readonly", width=30)
-        self.w_port_mode.pack(side="left")
+        ports.add(self.w_port_mode, padx=(0, 6))
         self.w_roles = []
         for name, var in self.role_vars.items():
             cb = ttk.Checkbutton(ports, text=name, variable=var)
-            cb.pack(side="left", padx=(6, 0))
-            self.w_roles.append(cb)
+            self.w_roles.append(ports.add(cb, padx=(0, 6)))
         row("   ...which ports (by role):", ports)
         self.w_skip_shut = row("", ttk.Checkbutton(f, text="Skip shut-down ports / sections ('shutdown', not "
                                                            "'no shutdown')", variable=self.skip_shut))
@@ -5374,22 +5401,19 @@ class GroupsTab(ttk.Frame):
 
         ttk.Label(self, text="Devices (from SolarWinds imports, or added by hand)",
                   font=STRONG).pack(anchor="w", padx=6)
-        db = ttk.Frame(self)
+        db = FlowFrame(self)
         db.pack(fill="x", padx=6, pady=2)
-        ttk.Button(db, text="Move to group...", command=self.set_override).pack(side="left", padx=(0, 6))
+        db.add(ttk.Button(db, text="Move to group...", command=self.set_override), padx=(0, 6))
         dev_more = [("Undo move (use the hostname pattern again)", self.clear_override),
                     ("Add devices the tool has not seen yet...", self.add_device), None,
                     ("Forget device", self.forget_device)]
-        more_button(db, dev_more, "More...").pack(side="left")
-        ttk.Label(db, text="Find:").pack(side="left", padx=(16, 2))
+        db.add(more_button(db, dev_more, "More..."), padx=(0, 16))
         self.dev_search = tk.StringVar()
-        ttk.Entry(db, textvariable=self.dev_search, width=24).pack(side="left")
+        labeled(db, "Find:", lambda p: ttk.Entry(p, textvariable=self.dev_search, width=24))
         self.dev_search.trace_add("write", lambda *a: self.refresh_devices())
-        ttk.Button(db, text="Select all shown",
-                   command=lambda: self.dev_tree.selection_set(self.dev_tree.get_children())).pack(side="left",
-                                                                                                    padx=6)
-        self.dev_count = ttk.Label(db, text="", foreground=MUTED)
-        self.dev_count.pack(side="left", padx=6)
+        db.add(ttk.Button(db, text="Select all shown",
+                          command=lambda: self.dev_tree.selection_set(self.dev_tree.get_children())), padx=(0, 12))
+        self.dev_count = db.add(ttk.Label(db, text="", foreground=MUTED))
         df, self.dev_tree = make_tree(self, [("host", "Hostname", 220), ("ip", "IP", 180), ("group", "Group", 200),
                                              ("how", "How it got there", 260)], height=3, selectmode="extended")
         df.pack(fill="both", expand=True, padx=6, pady=(0, 6))
@@ -6353,12 +6377,12 @@ class FixTab(ttk.Frame):
                    "repeats them under every interface / section that failed on the device; '{each failing "
                    "section of condition 2}' only under the ones that failed condition 2. Lines starting with ! "
                    "are comments.", padx=0)
-        b = ttk.Frame(right)
+        b = FlowFrame(right)
         b.pack(side="bottom", fill="x", pady=6, before=hint)
         self.review_btn = ttk.Button(b, text="Save and mark reviewed", command=lambda: self.save(reviewed=True), style="Accent.TButton")
-        self.review_btn.pack(side="left")
+        b.add(self.review_btn, padx=(0, 6))
         plain = ttk.Button(b, text="Save without review", command=lambda: self.save(reviewed=False))
-        plain.pack(side="left", padx=6)
+        b.add(plain, padx=(0, 0))
         self.save_btns = (self.review_btn, plain)
         self.review_label = fit_text(ttk.Label(right, text="", foreground=MUTED))
         self.review_label.pack(side="bottom", fill="x", before=hint)
@@ -6617,18 +6641,17 @@ class AssessTab(ttk.Frame):
         self.setup_btn = ttk.Checkbutton(self.slim, variable=self.open_setup, style="TButton",
                                          command=lambda: self.open_one(self.open_devices))
         self.setup_btn.pack(side="right")
-        fit_text(self.slim_label).pack(side="left", fill="x", expand=True)
+        fit_text(self.slim_label, least=120 * text_scale(self)).pack(side="left", fill="x", expand=True)
         self.step1 = step1 = ttk.LabelFrame(self, text=" 1. Collect ")
         step1.pack(fill="x", padx=6, pady=(6, 0))
         fit_text(ttk.Label(step1, foreground=MUTED, text="Choose the groups, copy the script, paste it into "
                                                           "SolarWinds 'Execute Command Script' and save the output as "
                                                           "a text file.")).pack(fill="x", padx=6)
-        row = ttk.Frame(step1)
+        row = FlowFrame(step1)
         row.pack(fill="x", padx=6, pady=4)
-        self.group_frame = ttk.Frame(row)
-        self.group_frame.pack(side="left")
+        self.group_frame = row.add(ttk.Frame(row), padx=(0, 12))
         self.collect_btn = ttk.Button(row, text="Copy collection script", command=self.collect, style="Accent.TButton")
-        self.collect_btn.pack(side="left", padx=(12, 0))
+        row.add(self.collect_btn, padx=(0, 0))
         self.collect_label = fit_text(ttk.Label(step1, text="", foreground=HEADING))  # shown under the row, once copied
 
         self.step2 = step2 = ttk.LabelFrame(self, text=" 2. Import the SolarWinds output ")
@@ -6653,22 +6676,18 @@ class AssessTab(ttk.Frame):
         # Never smaller than the filter bar, the buttons and 5 device rows, whatever the screen's scaling
         self.run_keeper = PaneKeeper(paned, [0.3], first_min=dev.winfo_reqheight, cap=0.4)
         paned.add(dev, weight=0)  # a few rows (drag the divider for more); the review list gets the room
-        fb = ttk.Frame(dev)
+        fb = FlowFrame(dev)
         fb.pack(fill="x", pady=(2, 2))
-        ttk.Label(fb, text="Find:").pack(side="left")
         self.dev_search = tk.StringVar()
-        ttk.Entry(fb, textvariable=self.dev_search, width=20).pack(side="left", padx=(2, 8))
-        ttk.Label(fb, text="Show:").pack(side="left")
+        labeled(fb, "Find:", lambda p: ttk.Entry(p, textvariable=self.dev_search, width=20))
         self.dev_show = tk.StringVar(value=self.DEVICE_SHOW[0])
-        self.dev_show_box = ttk.Combobox(fb, textvariable=self.dev_show, state="readonly", width=26,
-                                         values=self.DEVICE_SHOW)
-        self.dev_show_box.pack(side="left", padx=(2, 8))
+        self.dev_show_box = labeled(fb, "Show:", lambda p: ttk.Combobox(p, textvariable=self.dev_show, state="readonly", width=26,
+                                                                        values=self.DEVICE_SHOW))
         for var in (self.dev_search, self.dev_show):
             var.trace_add("write", lambda *a: self.refresh_devices())
-        ttk.Button(fb, text="Select all shown",
-                   command=lambda: self.dev_tree.selection_set(self.dev_tree.get_children())).pack(side="left")
-        self.dev_summary = ttk.Label(fb, text="", foreground=INK)
-        fit_text(self.dev_summary).pack(side="left", fill="x", expand=True, padx=10)
+        fb.add(ttk.Button(fb, text="Select all shown",
+                          command=lambda: self.dev_tree.selection_set(self.dev_tree.get_children())))
+        self.dev_summary = fb.add(ttk.Label(fb, text="", foreground=INK), padx=(10, 0))
         db = ttk.Frame(dev)
         db.pack(side="bottom", fill="x", pady=2)
         self.change_btn = ttk.Button(db, text="Change group of selected devices...", command=self.change_group)
@@ -6692,28 +6711,31 @@ class AssessTab(ttk.Frame):
         bar = ttk.Frame(rev)
         bar.pack(fill="x")
         self.group_label = ttk.Label(bar, text="Group:")
-        self.group_label.pack(side="left")
+        self.group_label.grid(row=0, column=0)
         self.group_var = tk.StringVar()
         self.group_box = ttk.Combobox(bar, textvariable=self.group_var, state="readonly", width=18)
-        self.group_box.pack(side="left", padx=4)
+        self.group_box.grid(row=0, column=1, sticky="we", padx=4)
         self.group_box.bind("<<ComboboxSelected>>", lambda e: self.show_results())
-        ttk.Label(bar, text="Show:").pack(side="left", padx=(10, 0))
+        ttk.Label(bar, text="Show:").grid(row=0, column=2, padx=(10, 0))
         self.filter_var = tk.StringVar(value=self.FILTERS[1])  # what needs a decision first
         fb = ttk.Combobox(bar, textvariable=self.filter_var, values=self.FILTERS, state="readonly", width=20)
-        fb.pack(side="left", padx=4)
+        fb.grid(row=0, column=3, sticky="we", padx=4)
         fb.bind("<<ComboboxSelected>>", lambda e: self.show_results())
-        ttk.Label(bar, text="Find:").pack(side="left", padx=(10, 0))
+        ttk.Label(bar, text="Find:").grid(row=0, column=4, padx=(10, 0))
         self.res_search = tk.StringVar()
         self.res_find = ttk.Entry(bar, textvariable=self.res_search, width=14)
         self.res_find.tip = ("A Vuln ID, a word of the title or of a comment - or a device name: lists what is Open or Not Reviewed on that "
                              "device. Ctrl+F goes here, Escape clears it.")
-        self.res_find.pack(side="left", padx=4)
+        self.res_find.grid(row=0, column=5, sticky="we", padx=4)
         search_later(self.res_find, self.res_search, lambda: self.show_results())
         self.res_find.bind("<Escape>", lambda e: self.res_search.set(""))
         self.res_find.bind("<Return>", lambda e: (self.show_results(), self.res_tree.focus_set()))
         self.chips = FlowFrame(bar)  # how many there are of each result; a click lists them
         self.chips.one_row = True  # (the Show box has all of them)
-        self.chips.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        self.chips.grid(row=0, column=6, sticky="we", padx=(10, 0))
+        bar.columnconfigure(6, weight=1000)  # in a narrow window the chips go first, then the boxes get narrower
+        for column in (1, 3, 5):
+            bar.columnconfigure(column, weight=1, minsize=int(60 * text_scale(self)))
         self.chip = {}
         for text, kind in self.CHIPS.items():
             b = ttk.Radiobutton(self.chips, value=text, variable=self.filter_var, style="Chip.Toolbutton", compound="left",
@@ -6789,17 +6811,19 @@ class AssessTab(ttk.Frame):
         step4.pack(side="bottom", fill="x", padx=6, pady=(0, 6), before=paned)  # never squeezed out
         bottom = ttk.Frame(step4)
         bottom.pack(fill="x", pady=4)
-        ttk.Label(bottom, text="Reviewer (full name):").pack(side="left")
+        ttk.Label(bottom, text="Reviewer (full name):").grid(row=0, column=0)
         self.reviewer = tk.StringVar(value=store.load_my_view().get("reviewer", ""))
         self.reviewer_box = ttk.Entry(bottom, textvariable=self.reviewer, width=24)
-        self.reviewer_box.pack(side="left", padx=4)
+        self.reviewer_box.grid(row=0, column=1, sticky="we", padx=4)
         self.write_btn = ttk.Button(bottom, text="Write checklist package", style="Accent.TButton",
                                     command=lambda: self.write(all_groups=False))
         self.write_btn.tip = ("Writes this group's checklist files and a summary to a new folder. Asks first if something "
                               "is not finished.")
-        self.write_btn.pack(side="left", padx=8)
+        self.write_btn.grid(row=0, column=2, padx=8)
         self.fmt_label = ttk.Label(bottom, text="", foreground=HEADING)
-        self.fmt_label.pack(side="left", padx=10)
+        self.fmt_label.grid(row=0, column=3, sticky="w", padx=10)
+        bottom.columnconfigure(1, weight=1, minsize=int(60 * text_scale(self)))
+        bottom.columnconfigure(3, weight=1000)  # goes first in a narrow window, before the box gets narrower
         self.waiting = False  # a script was copied and its output not imported yet
         # (run, group) -> (what was written, all of it finished?), on this PC
         self.wrote = {(r, g): (then, whole) for r, g, then, whole in saved_wrote()}
@@ -6824,8 +6848,9 @@ class AssessTab(ttk.Frame):
         """One thing at a time: without a run only steps 1-2; once there are results only the review and step 4, with
         buttons that bring steps 1-2 and the device list back (a tall screen has room for both)."""
         scale = text_scale(self)  # (a narrow window wraps every line, so it needs more height)
-        short = 50 < self.winfo_height() < (720 if self.winfo_width() >= 1000 * scale else 950) * scale
-        self.tiny = 50 < self.winfo_height() < 560 * scale
+        narrow = self.winfo_width() < 1000 * scale
+        short = 50 < self.winfo_height() < (950 if narrow else 720) * scale
+        self.tiny = 50 < self.winfo_height() < (720 if narrow else 560) * scale
         self.short = bool(short)
         run = bool(self.app.run)
         compact = run and (self.short or bool(self.results()))
@@ -6866,6 +6891,7 @@ class AssessTab(ttk.Frame):
             self.step4.pack_forget()
             self.later.place(x=0, y=int(14 * text_scale(self)), relwidth=1)
         self.place_notes()
+        self.after(50, self.app.leave_hidden)  # (once all has its new place)
 
     def place_notes(self):
         """The lines above the list - not when a short screen also shows the devices (which name the failed ones): the
