@@ -24,8 +24,25 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb tk8.6
       - if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1920x1080x24" python -m unittest discover tests
-      - if: runner.os == 'Windows'   # first the ones that show a layout that never ends
+      - if: runner.os == 'Windows'   # first the ones that show a window that freezes
         run: python -m unittest discover tests -p test_layout.py -v
         timeout-minutes: 8
-      - if: runner.os == 'Windows' && !cancelled()
+      - if: runner.os == 'Windows'
         run: python -m unittest discover tests
+
+  large-text:   # every window on Windows with the display at 125 % and 150 %
+    strategy:
+      fail-fast: false
+      matrix:
+        screen: ["1920x1080x1.667", "1920x1080x2.0"]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      STIGTOOL_NEED_GUI: "1"
+      STIGTOOL_TEST_SCREEN: ${{ matrix.screen }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m unittest discover tests -p test_gui_walk.py -v

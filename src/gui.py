@@ -150,7 +150,8 @@ def fit_text(label, pad=10, least=0):
             unseen.add(width)
         now[0] = width
         label.configure(wraplength=max(width - pad, 60) if width >= least else 0)
-    label.bind("<Expose>", lambda e: fit() if now[0] != label.winfo_width() else None, add="+")
+    for shown in ("<Expose>", "<Visibility>"):  # (Windows sends no Expose for a text that is outside the window)
+        label.bind(shown, lambda e: fit() if now[0] != label.winfo_width() else None, add="+")
     label.bind("<Configure>", fit, add="+")
     return label
 

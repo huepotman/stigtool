@@ -3,6 +3,7 @@ import time
 import tkinter as tk
 import unittest
 from tkinter import ttk
+from unittest import mock
 
 import _tkinter
 
@@ -150,6 +151,36 @@ class Layout(base.GuiCase):
         app.go_to(app.queue)
         app.update()
         self.assertEqual(app.focus_get(), app.side.buttons["queue"])
+
+    def test_pictures_can_be_stretched(self):
+        """A picture whose fixed edges leave less than nothing in the middle freezes the tool (Tk fills it for ever)."""
+        app, create = self.start(), ttk.Style.element_create
+        scaling = app.tk.call("tk", "scaling")
+        self.addCleanup(app.tk.call, "tk", "scaling", scaling)
+        for percent in (75, 100, 110, 125, 145, 150, 160, 175, 195, 200, 225, 250, 300):
+            app.tk.call("tk", "scaling", 4 / 3 * percent / 100)
+            seen = []
+            with mock.patch.object(ttk.Style, "element_create",
+                                   lambda _, name, kind, *pictures, **options: seen.append((name, pictures, options))), \
+                    mock.patch.object(ttk.Style, "layout", lambda *a, **k: None):
+                gui.look.apply_theme(app)
+            self.assertGreater(len(seen), 10)
+            for name, pictures, options in seen:
+                for picture in (pictures[0], *(state[-1] for state in pictures[1:])):
+                    left = min(picture.width(), picture.height()) - 2 * options.get("border", 0)
+                    self.assertGreaterEqual(left, 1, f"{name} at {percent} %")
+        self.assertIs(ttk.Style.element_create, create)
+
+    def test_buttons_of_any_height_are_drawn(self):
+        app = self.start()
+        win = tk.Toplevel(app)
+        for i, style in enumerate(("Chip.Toolbutton", "Step.Toolbutton", "Nav.Toolbutton", "TButton")):
+            for height in range(20, 60, 3):
+                (ttk.Button if style == "TButton" else ttk.Radiobutton)(win, text="Open 2", style=style).place(
+                    x=i * 110, y=(height - 20) * 13, height=height, width=100)
+        win.geometry("450x700")
+        win.update()  # (a freeze here: see corners() in look.py)
+        win.destroy()
 
     def test_yes_and_no_with_caps_lock(self):
         app = self.start()

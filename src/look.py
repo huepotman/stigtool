@@ -288,8 +288,14 @@ def apply_theme(root):
         pictures.append(paint(root, w, h, layers, under))
         return pictures[-1]
 
+    def corners(picture, size):
+        """How much of a picture is not stretched. At least one pixel in the middle is left: with less than none, Tk never
+        ends filling the middle, and the whole tool freezes (at 125 % and 150 % on Windows)."""
+        return max(min(size, (min(picture.width(), picture.height()) - 1) // 2), 0)
+
     def stretch(name, plain, *states, radius=4, padding=0, sticky="nswe"):
-        style.element_create(name, "image", plain, *states, border=px(radius) + 1, padding=padding, sticky=sticky)
+        style.element_create(name, "image", plain, *states, border=corners(plain, px(radius) + 1), padding=padding,
+                             sticky=sticky)
 
     # buttons
     stretch("Flat.button", shape(FIELD, EDGE), ("disabled", shape(QUIET_BG, BORDER)), ("pressed", shape(PRESSED, EDGE)),
@@ -390,7 +396,7 @@ def apply_theme(root):
         for name, under in ((way, FIELD), (f"Page.{way}", BG)):  # inside a list or text box, beside a page
             style.element_create(f"Flat.{name}.Scrollbar.thumb", "image", thumb(THUMB, under), ("disabled", blank),
                                  ("pressed", thumb(THUMB_PRESSED, under)), ("active", thumb(THUMB_HOVER, under)),
-                                 border=px(6), sticky="nswe")
+                                 border=corners(blank, px(6)), sticky="nswe")
             style.layout(f"{name}.TScrollbar", [(f"{way}.Scrollbar.trough", {"sticky": "nswe", "children": [
                 (f"Flat.{name}.Scrollbar.thumb", {"expand": True, "sticky": "nswe"})]})])
             style.configure(f"{name}.TScrollbar", troughcolor=under, bordercolor=under, lightcolor=under, darkcolor=under,

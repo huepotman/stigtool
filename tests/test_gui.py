@@ -49,6 +49,9 @@ def condition(**kw):
 
 class GuiCase(unittest.TestCase):
     size, scaling = (1366, 768), 1.333
+    if os.environ.get("STIGTOOL_TEST_SCREEN"):  # e.g. 1920x1080x2.0 = that screen at 150 %
+        _w, _h, _s = os.environ["STIGTOOL_TEST_SCREEN"].split("x")
+        size, scaling = (int(_w), int(_h)), float(_s)
 
     def setUp(self):
         if os.environ.get("STIGTOOL_NEED_GUI"):  # CI: a window that hangs ends the run and says where, instead of nothing
