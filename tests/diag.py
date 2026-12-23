@@ -2,8 +2,8 @@
 import collections, os, subprocess, sys, time, shutil, tempfile
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
-def child(which, size, scaling, bad):
-    import faulthandler; os.environ.pop("STIGTOOL_NEED_GUI", None); faulthandler.dump_traceback_later(25, exit=True)
+def child(which, size, scaling, bad, variant):
+    import faulthandler; os.environ.pop("STIGTOOL_NEED_GUI", None); faulthandler.dump_traceback_later(40, exit=True)
     sys.path[:0] = [str(HERE), str(HERE.parent / "src")]
     if which == "old":
         d = tempfile.mkdtemp(); shutil.copy(HERE / "old_gui.txt", d + "/gui.py"); sys.path.insert(0, d)
@@ -33,12 +33,28 @@ def child(which, size, scaling, bad):
     for c, n in ((gui.AssessTab, "arrange"), (gui.AssessTab, "place_notes"), (gui.AssessTab, "show_detail"), (gui.AssessTab, "show_results"),
                  (gui.StepBar, "fit"), (gui.PaneKeeper, "apply"), (gui.FlowFrame, "arrange"), (gui.FlowFrame, "layout"), (gui.FlowFrame, "place_all"),
                  (gui.ScrollFrame, "layout"), (gui.App, "leave_hidden"), (gui.App, "reload"), (gui.App, "show_page")): count(c, n)
+    import threading
+    last = collections.deque(maxlen=60)
+    if variant == "nodetail": gui.AssessTab.show_detail = lambda self, *a, **k: None
+    if variant == "nostripes": pass
+    def outside():
+        while not S["t"] or time.monotonic() - S["t"] < 6: time.sleep(.2)
+        print("   STUCK", dict(calls), "\n   last events:\n    " + "\n    ".join(map(str, last)))
+        for k, v in sorted(moved.items(), key=lambda x: -len(x[1]))[:8]: print("    ", len(v), k, v[-4:])
+        sys.stdout.flush()
+        for i in range(2):
+            r = subprocess.run([sys.executable, "-m", "py_spy", "dump", "--native", "--pid", str(os.getpid())], capture_output=True, text=True, errors="replace")
+            print("  SPY", (r.stdout + r.stderr)[:3500]); sys.stdout.flush()
+        os._exit(3)
+    threading.Thread(target=outside, daemon=True).start()
     class T(base.GuiCase):
         def runTest(self):
             app = self.start(); real = app.update
             def update():
                 calls.clear(); moved.clear(); S.update(t=time.monotonic(), app=app)
                 end, quiet = time.monotonic() + 4, 0
+                for ev in ("Expose", "Map", "Unmap", "Visibility", "Configure"):
+                    app.bind_all(f"<{ev}>", lambda e, ev=ev: last.append((ev, str(e.widget), e.width, e.height, round(time.monotonic() - S["t"], 3) if S["t"] else 0)), add="+")
                 tag = app.bind_all("<Configure>", lambda e: (moved.setdefault(str(e.widget), []).append((e.width, e.height, e.x, e.y)), watch()), add="+")
                 while time.monotonic() < end:
                     if app.tk.dooneevent(_tkinter.DONT_WAIT): quiet = 0
@@ -61,13 +77,13 @@ def child(which, size, scaling, bad):
     T.size, T.scaling = size, scaling
     r = unittest.TextTestRunner(stream=sys.stdout).run(T()); sys.stdout.flush(); os._exit(0)
 if len(sys.argv) > 1:
-    a = sys.argv; child(a[1], (int(a[2]), int(a[3])), float(a[4]), a[5] == "1")
+    a = sys.argv; child(a[1], (int(a[2]), int(a[3])), float(a[4]), a[5] == "1", a[6])
 from concurrent.futures import ThreadPoolExecutor
 def run(c):
-    which, size, scaling, bad = c
-    r = subprocess.run([sys.executable, __file__, which, str(size[0]), str(size[1]), str(scaling), bad], capture_output=True, text=True, errors="replace")
-    return f"== {which} {size} {scaling} bad={bad} exit {r.returncode}\n" + "\n".join(l[:420] for l in (r.stdout + r.stderr[-2500:]).splitlines() if l.strip())
-cases = [(w, s, x, b) for s, x in (((1920, 1080), 2.0), ((1920, 1080), 1.667), ((1920, 1080), 1.333), ((1366, 768), 1.333), ((944, 1000), 1.333)) for w in ("new", "old") for b in "10"]
+    which, size, scaling, bad, variant = c
+    r = subprocess.run([sys.executable, __file__, which, str(size[0]), str(size[1]), str(scaling), bad, variant], capture_output=True, text=True, errors="replace")
+    return f"== {which} {size} {scaling} bad={bad} {variant} exit {r.returncode}\n" + "\n".join(l[:260] for l in (r.stdout + r.stderr[-2500:]).splitlines() if l.strip())
+cases = [("new", (1920, 1080), x, b, v) for x, b in ((2.0, "0"), (1.667, "0"), (1.667, "1")) for v in ("plain", "nodetail")]
 with ThreadPoolExecutor(3) as pool:
     for text in pool.map(run, cases): print(text, flush=True)
 os.environ.pop("STIGTOOL_NEED_GUI", None)
