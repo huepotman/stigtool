@@ -24,7 +24,20 @@ class Layout(base.GuiCase):
                 time.sleep(.002)
                 if quiet > 6:
                     return True
+        self.moving = self.what_moves(app)
         return False
+
+    moving = ""
+
+    def what_moves(self, app):
+        """The widgets that get a new size again and again, for the message of a test that fails."""
+        seen = {}
+        app.bind_all("<Configure>", lambda e: seen.setdefault(str(e.widget), []).append((e.width, e.height, e.x, e.y)), add="+")
+        end = time.monotonic() + .5
+        while time.monotonic() < end:
+            app.tk.dooneevent(_tkinter.DONT_WAIT)
+        app.unbind_all("<Configure>")
+        return "".join(f"\n  {len(v)} x {k} {v[-4:]}" for k, v in sorted(seen.items(), key=lambda x: -len(x[1]))[:12])
 
     def test_a_page_that_is_not_shown_settles(self):
         app = self.start()
@@ -56,7 +69,7 @@ class Layout(base.GuiCase):
             nb.select(other)
             if not self.settles(app):
                 nb.select(page)  # ends it, or this test would hang too
-                self.fail(f"the layout never ends at {width}")
+                self.fail(f"the layout never ends at {width}{self.moving}")
         nb.select(page)
         self.settles(app)
         self.assertEqual(int(str(label.cget("wraplength"))), label.winfo_width() - 24)
@@ -73,7 +86,7 @@ class Layout(base.GuiCase):
                 dialog.geometry(f"{width}x270+0+0")
                 if not self.settles(app):
                     dialog.geometry("1050x760")  # ends it
-                    self.fail(f"the layout never ends at {width}")
+                    self.fail(f"the layout never ends at {width}{self.moving}")
         self.on_dialog = narrow
         gui.GroupDialog(app, None)
         self.assertEqual(self.dialogs[-1:], ["New device group"])
@@ -88,12 +101,12 @@ class Layout(base.GuiCase):
                 tab.open_devices.set(devices)
                 tab.open_setup.set(setup)
                 tab.arrange()
-                self.settles(app)
+                self.assertTrue(self.settles(app), f"the layout never ends at {height} {devices} {setup}{self.moving}")
                 self.buttons_whole(app, tab)
         app.geometry("944x940+0+0")
         for page in (app.groups, app.fixes):
             app.go_to(page)
-            self.settles(app)
+            self.assertTrue(self.settles(app), f"the layout never ends on {page}{self.moving}")
             self.buttons_whole(app, page)
 
     def buttons_whole(self, app, page):

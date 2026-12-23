@@ -3,6 +3,7 @@
 Message boxes and pick lists are answered by the tests; modal dialogs are checked and closed as soon as they open.
 """
 import copy
+import faulthandler
 import os
 import shutil
 import sys
@@ -50,6 +51,9 @@ class GuiCase(unittest.TestCase):
     size, scaling = (1366, 768), 1.333
 
     def setUp(self):
+        if os.environ.get("STIGTOOL_NEED_GUI"):  # CI: a window that hangs ends the run and says where, instead of nothing
+            faulthandler.dump_traceback_later(300, exit=True)
+            self.addCleanup(faulthandler.cancel_dump_traceback_later)
         self.folder = Path(tempfile.mkdtemp(prefix="stigtool-gui-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
         store.use_root(self.folder)
