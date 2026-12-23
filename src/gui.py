@@ -2026,6 +2026,7 @@ class PlacementDialog(Window):
             ttk.Combobox(f, textvariable=var, values=list(assess.FIELD_LABELS.values()), state="readonly",
                          width=18).grid(row=r, column=1, sticky="w", padx=8)
             self.vars[status] = var
+        self.opened_with = {k: v.get() for k, v in self.vars.items()}
         ttk.Label(f, text="The reviewer's comment always goes in Comments.",
                   foreground=MUTED).grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 0))
         b = ttk.Frame(f)
@@ -2036,7 +2037,8 @@ class PlacementDialog(Window):
 
     def save(self):
         to_key = {v: k for k, v in assess.FIELD_LABELS.items()}
-        store.set_setting("text_placement", {s: to_key[v.get()] for s, v in self.vars.items()})
+        mine = {k: to_key[v.get()] for k, v in self.vars.items() if v.get() != self.opened_with[k]}
+        store.update_settings(lambda s: s["text_placement"].update(mine))  # (what a teammate changed meanwhile stays)
         self.app.reload()
         self.destroy()
 
@@ -2624,7 +2626,12 @@ class QueueTab(ttk.Frame):
         if store.lock_holder("rule", r["id"]):
             return messagebox.showinfo("Delete", "Someone has this rule open. Try again when they are done.")
         if messagebox.askyesno("Delete draft", f"Delete draft {r['id']}? This cannot be undone.", icon="warning", default="no"):
-            store.delete_rule(r["id"])
+            now = store.load_json(store.rule_path(r["id"]), None)
+            if now and now.get("_rev", 0) != r.get("_rev", 0):
+                messagebox.showwarning("Delete", f"{now.get('saved_by', 'A teammate')} saved {r['id']} meanwhile (it is "
+                                       f"{now.get('state', 'draft')} now), so it was not deleted. The list shows it as it is now.")
+            else:
+                store.delete_rule(r["id"])
             self.after_save()
 
     def export_rules(self):
@@ -3231,17 +3238,26 @@ class TryRulesWindow(Window):
                                        "click 'Save samples as tests', or collect from more devices.", parent=self)
         if not messagebox.askyesno("Activate", msg, parent=self, **({"icon": "warning", "default": "no"} if unproven else {})):
             return
-        done = 0
+        done, changed = 0, []
         for r, _ in ready:
-            def change(rule):
+            def change(rule, seen=r.get("_rev", 0)):
+                if rule.get("_rev", 0) != seen:  # not the rule that was tried here
+                    raise store.ConflictError(rule)
                 rule.setdefault("history", []).append({k: v for k, v in rule.items()
                                                        if k not in ("history", "review_log")})
                 rule.update(state="active", version=rule.get("version", 1) + 1)
-            done += store.modify_rule(r["id"], change) is not None
+            try:
+                done += store.modify_rule(r["id"], change) is not None
+            except store.ConflictError:
+                changed.append(r["id"])
+        gone = len(ready) - done - len(changed)
         self.app.reload()
         self.compute()
         messagebox.showinfo("Activated", f"{done} rule(s) are now active."
-                            + (f" {len(ready) - done} had been deleted meanwhile." if done < len(ready) else ""), parent=self)
+                            + (f" {gone} had been deleted meanwhile." if gone else "")
+                            + (f"\n\nA teammate changed {', '.join(changed)} meanwhile, so nothing was done with "
+                               f"{'it' if len(changed) == 1 else 'them'}. Look at the new results, then try again."
+                               if changed else ""), parent=self)
 
     def copy_script(self):
         TryRulesWindow.copy_draft_script(self.app, self)
@@ -3336,7 +3352,11 @@ class RuleEditor(Window):
                 already.lift()
                 already.focus_set()  # (not focus_force: it can crash Tk itself after a dialog was closed)
                 return None
-            holder = store.acquire_lock("rule", rule["id"])
+            try:
+                holder = store.acquire_lock("rule", rule["id"])
+            except PermissionError:  # no right to write in the data folder: looking at the rule needs none
+                holder, readonly = None, True
+                messagebox.showwarning("Read-only", f"You can not write in the data folder, so {rule['id']} opens read-only.")
             if holder:
                 focus = app.focus_get()
                 pick = ask_choice(focus.winfo_toplevel() if focus else app, "Rule is being edited",
@@ -3400,7 +3420,8 @@ class RuleEditor(Window):
                            "reviewed on the Fix commands page). Changing this rule's commands or conditions sends "
                            "them back for review.")).pack(fill="x")
         if readonly:
-            tk.Label(top, text="READ-ONLY: someone else is editing this rule. You can test it but not save.",
+            tk.Label(top, text="READ-ONLY: someone else is editing this rule, or you may not write in the data folder. You can test it "
+                               "but not save.",
                      bg=WARN_BG, anchor="w", padx=6).pack(fill="x", pady=(4, 0))
         if self.original and (store.rule_check_hash(self.original, stig_id, control["vuln_id"])
                               != control["check_hash"]):
@@ -3465,7 +3486,7 @@ class RuleEditor(Window):
     def _mark_reviewed(self):
         if self.readonly:
             return
-        unchanged = self._baseline == self.fingerprint()
+        unchanged, opened = self._baseline == self.fingerprint(), self.original.get("_rev", 0)
         saved = store.mark_rule_reviewed(self.original["id"], self.stig_id, self.control["vuln_id"],
                                          self.control["check_hash"], self.stig_release())
         if not saved:
@@ -3473,7 +3494,9 @@ class RuleEditor(Window):
                                                           "mark.", parent=self)
         for d in (self.original, self.r):
             store.set_rule_check_hash(d, self.stig_id, self.control["vuln_id"], self.control["check_hash"])
-            d.update(_rev=saved["_rev"], review_log=saved.get("review_log", []))
+            d["review_log"] = saved.get("review_log", [])
+            if saved["_rev"] == opened + 1:  # (else a teammate saved it too: Save has to find that out)
+                d["_rev"] = saved["_rev"]
         if unchanged:
             self._baseline = self.fingerprint()
         self.banner.destroy()
@@ -3874,6 +3897,8 @@ class RuleEditor(Window):
                    if g["id"] in (rule.get("groups") or []) and (g.get("rule_choices") or {}).get(key)
                    and (g.get("rule_choices") or {}).get(key) != rule.get("id")]
         self.clear_choices = set()
+        if rule.get("state") != "active":
+            return  # a draft is used by nobody: until it is active the group needs the version it picked
         if blocked and messagebox.askyesno(
                 "Group has its own choice",
                 f"{', '.join(blocked)} already picked a version for this check by hand (Device groups > Rule "
@@ -4243,7 +4268,10 @@ class RuleEditor(Window):
         self.r["links"] = [old.get(k) or {"stig_id": k[0], "vuln_id": k[1],
                                           "check_hash": self.app.index[k[0]]["controls"][k[1]]["check_hash"]}
                            for k in picked if k != self.home()]
-        self.unmanual = {assess.key_of(*k) for k in picked if k not in old and assess.key_of(*k) in manual}
+        # (checks of a STIG that is not imported now are not in the list, so nobody took their tick away)
+        self.r["links"] += [t for k, t in old.items() if k[0] not in self.app.index]
+        self.unmanual = {assess.key_of(*k) for k in picked if assess.key_of(*k) in manual
+                         and (k not in old or assess.key_of(*k) in self.unmanual)}
         self.show_shared()
 
     def _copy_to(self, picked):
@@ -4270,12 +4298,14 @@ class RuleEditor(Window):
     # -- save
     def save(self):
         if self.readonly:
-            return messagebox.showinfo("Read-only", "Someone else is editing this rule, so it cannot be saved here.",
+            return messagebox.showinfo("Read-only", "Someone else is editing this rule, or you may not write in the data folder, so it cannot "
+                                                    "be saved here.",
                                        parent=self)
         if any(w.typed() for w in self.ai_windows()) and not messagebox.askyesno(
                 "Save", "The window for another AI still holds text you typed or pasted. Saving closes it too. Save now?",
                 parent=self):
             return
+        self.command_renamed()  # (Ctrl+S and a click on Save leave the keyboard in the command box)
         rule = copy.deepcopy(self.collect())  # a save that is cancelled leaves the editor as it was
         if not rule["name"]:
             return messagebox.showerror("Name needed", "Give this rule a name (e.g. 'Default', or 'Core switches').",
@@ -4294,6 +4324,7 @@ class RuleEditor(Window):
                                            **({"icon": "warning", "default": "no"} if was else {})):
                     if not was:
                         self.state_var.set("draft")
+                        self.show_readiness()
                     return
                 rule["state"] = "draft"
             elif engine.never_fails(rule) and (self.original or {}).get("state") != "active" and not messagebox.askyesno(
@@ -4301,6 +4332,7 @@ class RuleEditor(Window):
                     "device: with a typing mistake in it, every device would pass.\n\nBetter: paste output of a BAD device "
                     "and save it as a test.\n\nActivate anyway?", icon="warning", default="no", parent=self):
                 self.state_var.set("draft" if self.original is None else self.original.get("state", "draft"))
+                self.show_readiness()
                 return
         self.ask_about_group_choices(rule)
         content_keys = ("name", "state", "commands", "pass_logic", "na_enabled", "na_logic", "notes",
@@ -4331,6 +4363,7 @@ class RuleEditor(Window):
                 else:
                     self._save_new({**rule, "name": f"{rule['name']} ({store.current_user()})", "state": "draft",
                                     "history": [], "is_default": False})
+                    self.clear_choices = set()
         else:
             self._save_new(rule)
         for key in self.unmanual:
@@ -4747,7 +4780,7 @@ class ShareDialog(Window):
         show_modal(self, editor, 1300, 900)
 
     def refresh(self):
-        needle = self.search.get().lower().strip()
+        needle, keep = self.search.get().lower().strip(), self.tree.selection()
         self.tree.delete(*self.tree.get_children())
         for key, why, short, c, state, same in self.rows:
             on = key in self.ticked
@@ -4759,6 +4792,8 @@ class ShareDialog(Window):
                              values=("Yes" if on else "", f"{same}%", why, short, c["vuln_id"], c["rule_ver"],
                                      state, c["title"]))
         self.count.configure(text=f"Shared with {len(self.ticked)} other check(s)")
+        self.tree.selection_set([k for k in keep if self.tree.exists(k)])
+        self.compare()  # (or the button would still name a row that is not highlighted any more, and do nothing)
 
     def click(self, event):
         if self.tree.identify_column(event.x) == "#1":  # the Shared box
@@ -5221,6 +5256,7 @@ class ConditionDialog(Window):
             self.v[k].set("" if k == "text" and c["check"] == "exact" else str(c[k]))
         if c["check"] == "exact":
             text_set(self.block, c["text"])
+        self.same_order.set(c.get("order") == "same")
         self.v["scope"].set(engine.SCOPES[c["scope"]])
         self.v["check"].set(engine.CHECKS[c["check"]])
         self.v["if_none"].set("counts as FAIL" if c["if_none"] == "fail" else "counts as PASS")
@@ -5835,7 +5871,12 @@ class GroupDialog(Window):
                 return
             g["_rev"] = e.current.get("_rev", 0)
             store.save_group(g)
-        store.set_overrides(self.removed, None)
+        if self.removed:
+            def take_out(s):
+                for host in self.removed:
+                    if s["device_overrides"].get(host) == g["id"]:  # (not one a teammate moved elsewhere meanwhile)
+                        s["device_overrides"].pop(host)
+            store.update_settings(take_out)
         store.set_overrides(self.added, g["id"])
         self.saved_id = g["id"]
         self.destroy()
@@ -5898,9 +5939,18 @@ class SiteValuesDialog(Window):
             messagebox.showerror("Site value", f"'{typed.strip()}' looks like a placeholder, so it was not saved. Enter the real "
                                                f"value for <{self.current}>, or leave it unset.", parent=self)
             return False
+        if self.replaces_a_teammates(typed):
+            return True
         store.set_site_value(self.current, typed)
         self.app.load_data()
         return True
+
+    def replaces_a_teammates(self, typed):
+        """A teammate changed this value since it was shown here, and it is to stay."""
+        now = harden.site_values(store.load_settings()).get(self.current, "").strip("\n")
+        return now not in (self.stored, typed) and not messagebox.askyesno(
+            "Changed by someone else", f"A teammate changed <{self.current}> while you had it open. It is now:\n\n"
+            f"{now[:400] or '(not set)'}\n\nReplace it with yours?", icon="warning", default="no", parent=self)
 
     def close(self):
         if self.keep_typed():
@@ -5958,6 +6008,8 @@ class SiteValuesDialog(Window):
                     "Site value", f"Change <{self.current}> for the whole team? {fixes} reviewed fix(es) use it and will put "
                     "the new text on devices.", default="no", parent=self):
                 return
+            if self.replaces_a_teammates(typed):
+                return
             self.stored = typed
             store.set_site_value(self.current, self.stored)
             self.refresh()
@@ -5980,6 +6032,9 @@ class SiteValuesDialog(Window):
             return
         if not re.fullmatch(r"[A-Z0-9_]+", name):
             return messagebox.showerror("New site value", "Use capitals, numbers and _ only.", parent=self)
+        if not self.tree.exists(name) and name in store.load_settings()["site_values"]:  # a teammate made it meanwhile
+            self.app.load_data()
+            self.tree.insert("", "end", iid=name, values=(f"<{name}>", "set", ""))
         if self.tree.exists(name):  # it is there already: show it, never empty it
             self.tree.selection_set(name)
             self.tree.see(name)
@@ -6074,7 +6129,13 @@ class PortRolesDialog(Window):
         self.new_name.set("")
 
     def save(self):
-        roles = {k: ", ".join(w.strip() for w in v.get().split(",") if w.strip()) for k, v in self.vars.items()}
+        mine = {k: ", ".join(w.strip() for w in v.get().split(",") if w.strip()) for k, v in self.vars.items()
+                if v.get() != self.opened_with.get(k)}
+
+        def merged(stored):
+            """Only what was changed here: a teammate may have added a role since this window opened."""
+            return {**{k: v for k, v in stored.items() if k in self.vars or k not in self.opened_with}, **mine}
+        roles = merged(store.load_settings()["port_roles"])
         if not all(roles.values()):
             return messagebox.showerror("Port roles", "Every role needs at least one keyword.", parent=self)
         owners = {}
@@ -6091,7 +6152,7 @@ class PortRolesDialog(Window):
                 "Port roles", f"Rules still use role(s) you removed: {', '.join(gone)}. Those conditions will show "
                               "a problem (and give Not Reviewed) until they are changed. Save anyway?", parent=self):
             return
-        store.set_setting("port_roles", roles)
+        store.update_settings(lambda s: s.__setitem__("port_roles", merged(s["port_roles"])))
         self.app.reload()
         self.destroy()
 

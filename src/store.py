@@ -522,6 +522,9 @@ def group_path(group_id):
 def load_rules():
     needs = (("id", str), ("stig_id", str), ("vuln_id", str))
     rules = read_folder_cached(paths.rules, needs)
+    for r in [r for r in rules if not _good_links(r)]:
+        _unreadable[str(rule_path(r["id"]))] = "its links to other checks are not right (edited by hand?)"
+        rules.remove(r)
     for r in rules:
         r["commands"] = r.get("commands") or []
     return {"rules": rules, "manual_controls": load_settings()["manual_controls"]}
@@ -654,6 +657,60 @@ def export_rules(path, rules=None, report=None):
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")  # an ID becomes a file name
 
 
+def _made_of(value, kind, item):
+    """Is it a list / dict of this kind, with only such items in it?"""
+    return isinstance(value, kind) and all(isinstance(x, item) for x in (value.values() if kind is dict else value))
+
+
+def _good_links(rule):
+    """Every page looks through the links of every rule: one bad link would stop them all, for the whole team."""
+    links = rule.get("links") or []
+    return _made_of(links, list, dict) and all(
+        isinstance(t.get("stig_id"), str) and isinstance(t.get("vuln_id"), str) for t in links)
+
+
+def _good_condition(c):
+    c = {**engine.NEW_CONDITION, **c}
+    return (all(isinstance(c[k], str) for k in engine.NEW_CONDITION if k not in ("value", "ignore_case"))
+            and c["check"] in engine.CHECKS and c["scope"] in engine.SCOPES and c["op"] in engine.OPS
+            and {c["how"], c["section_how"]} <= set(engine.HOWS))
+
+
+def shape_problem(rule):
+    """Which part of a rule from a file is not made the way this program makes it ('' = none). Parts without a value
+    are left out of the rule, and the ones the editor needs are filled in."""
+    for k in [k for k, v in rule.items() if v is None]:
+        del rule[k]
+    for k in ("pass_logic", "na_logic"):
+        logic = rule.setdefault(k, {})
+        if not isinstance(logic, dict):
+            return k
+        if logic.get("conditions") is None:
+            logic["conditions"] = []
+        logic.setdefault("mode", "ALL")
+        if logic["mode"] not in ("ALL", "ANY") or not _made_of(logic["conditions"], list, dict) \
+                or not all(map(_good_condition, logic["conditions"])):
+            return f"{k} (its conditions)"
+    if not _good_links(rule):
+        return "links"
+    results = ("not_a_finding", "open", "not_applicable", "not_reviewed")
+    if not _made_of(rule.get("tests", []), list, dict) or not all(
+            isinstance(t.get("name"), str) and t.get("expected") in results and _made_of(t.get("outputs", {}), dict, str)
+            for t in rule.get("tests", [])):
+        return "tests"
+    for keys, good in ((("stig_id", "vuln_id", "name", "notes"), lambda v: isinstance(v, str)),
+                       (("commands", "groups"), lambda v: _made_of(v, list, str)),
+                       (("history", "review_log"), lambda v: _made_of(v, list, dict)),
+                       (("outcome_text", "fix"), lambda v: _made_of(v, dict, str)),
+                       (("fix_review",), lambda v: isinstance(v, dict)),
+                       (("version",), lambda v: isinstance(v, int)),
+                       (("state",), lambda v: v in ("draft", "active", "retired"))):
+        for k in keys:
+            if k in rule and not good(rule[k]):
+                return k
+    return ""
+
+
 def read_rules_export(path):
     try:
         data = load_json(path, None)
@@ -661,6 +718,8 @@ def read_rules_export(path):
         data = None
     if not isinstance(data, dict) or data.get("format") != RULES_EXPORT_FORMAT:
         raise ValueError(f"{Path(path).name} is not a STIGTOOL rules export")
+    if not isinstance(data.get("rules", []), list) or not _made_of(data.get("manual_controls", []), list, str):
+        raise ValueError(f"{Path(path).name} is damaged: its list of rules or of Manual only checks is not a list")
     return data
 
 
@@ -678,6 +737,10 @@ def import_rules(path, as_drafts=False, check=None):
     if bad:
         raise ValueError(f"{Path(path).name} has {len(bad)} rule(s) without a proper ID, STIG or Vuln ID "
                          f"(first: {bad[0]!r}). Nothing was imported.")
+    odd = [f"{r['id']}: {what}" for r in data.get("rules", []) for what in [shape_problem(r)] if what]
+    if odd:  # before the first one is saved: a rule that no page can show would be in everybody's way
+        raise ValueError(f"{Path(path).name} has {len(odd)} rule(s) with contents this program can not use "
+                         f"({'; '.join(odd[:5])}). Nothing was imported.")
     report = {"added": 0, "skipped": 0, "manual_added": 0, "second_rules": [], "problems": []}
     ours = {(t["stig_id"], t["vuln_id"]) for r in load_rules()["rules"]
             if r.get("state") == "active" and not r.get("groups") for t in rule_targets(r)}
