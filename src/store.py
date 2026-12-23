@@ -1144,6 +1144,9 @@ def _apply_decisions(run, stored):
                     c["final"] = c["recommended"]  # taken back: the result is the one of THIS evaluation
                 elif basis_changed(c, d.get("decided")):
                     c["recheck"] = True  # decided on an older evaluation
+                    if not d.get("reviewer_changed"):  # agreed with what was suggested then: that is no result of now
+                        c["final"] = c["recommended"]
+                    c["reviewer_changed"] = c.get("final") != c["recommended"]
                 changed.append((gid, key))
     return changed
 

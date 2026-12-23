@@ -357,7 +357,7 @@ class Reviewing(GuiCase):
         self.select(self.pass_key)
         self.select(self.pass_key, self.open_key)
         self.assertEqual(gui.text_get(self.tab.comment).strip(), "")
-        self.assertEqual(self.tab.unapplied_count(), 1)
+        self.assertEqual(self.tab.unapplied_count(), 2)
         self.select(self.open_key, self.open_key2)
         self.assertEqual(gui.text_get(self.tab.comment).strip(), "for these two")
         self.tab.apply()

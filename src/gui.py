@@ -1544,7 +1544,8 @@ class App(tk.Tk):
         for k, pick in picks.items():
             c = controls()[k]
             if isinstance(pick, dict):  # an undo - of a decision that new output may have overtaken
-                pick = {**pick, "recheck": bool(pick.get("recheck")) or bool(pick.get("decided")) and store.basis_changed(c, pick["decided"])}
+                pick = {**pick, "recheck": bool(pick.get("recheck")) or bool(pick.get("decided")) and store.basis_changed(c, pick["decided"]),
+                        "final": pick.get("final") if pick.get("reviewer_changed") else c["recommended"]}
             changes[k] = pick if isinstance(pick, dict) else assess.no_decision(c) if pick is None else assess.decision(c, *pick)
         kept = (*assess.no_decision({"recommended": ""}), "decided_by", "decided_at")
         self.replaced = {k: {f: copy.deepcopy(controls()[k].get(f)) for f in kept} for k in picks}  # for 'Undo'
@@ -1799,7 +1800,8 @@ class StepBar(ttk.Frame):
     def show_next_button(self):
         """Only the button of the step that is next is blue."""
         tab, now = self.app.assess, self.full[1]
-        ready = bool(tab.results()) and tab.all_decided and now not in (0, 1) and not tab.is_written()
+        ready = bool(tab.results()) and tab.all_decided and now not in (0, 1) and not tab.is_written() \
+            and not tab.stale_bar.winfo_manager()
         for b, on in ((tab.change_btn, bool(self.app.run) and not self.app.run.get("results")),
                       (tab.collect_btn, now == 0 and bool(self.app.groups_db.get("groups"))), (tab.import_btn, now == 1),
                       (tab.write_btn, ready)):
@@ -6834,7 +6836,7 @@ class AssessTab(ttk.Frame):
                                    "Show devices" + (f" ({what})" if what else ""))
         self.setup_btn.configure(text=f"{'Hide' if self.open_setup.get() else 'Show'} steps 1-2 (collect, import)")
         state = (compact, self.open_setup.get(), self.open_devices.get(), self.stale_bar.winfo_manager() != "", self.tiny, run,
-                 self.short)
+                 self.short, bool(self.results()))
         if state == self.compact:
             return
         self.compact = state
@@ -7141,6 +7143,8 @@ class AssessTab(ttk.Frame):
             self.app.steps.refresh()
             return
         f, needle = self.filter_var.get(), self.res_search.get().strip().upper()
+        # A whole device name means that device only: LAB-1 is not LAB-10
+        device = needle in {d["host"].upper() for d in self.app.run["devices"]}
         counts, need, listed = {}, 0, 0
         not_auto = sum(1 for c in res["controls"].values() if not c["rule_id"] and c["final"] is None)
         self.manual_note.configure(text="" if not not_auto else
@@ -7170,7 +7174,10 @@ class AssessTab(ttk.Frame):
                 continue
             if f.startswith("Typed") and (gid, key) not in waiting:
                 continue
-            if needle and needle not in f"{c['vuln_id']} {c['rule_ver']} {c['title']} {c.get('reviewer_comment') or ''}".upper() \
+            if device:
+                if not any(needle == h.upper() and r["status"] in ("open", "not_reviewed") for h, r in c["per_device"].items()):
+                    continue
+            elif needle and needle not in f"{c['vuln_id']} {c['rule_ver']} {c['title']} {c.get('reviewer_comment') or ''}".upper() \
                     and not any(needle in h.upper() and r["status"] in ("open", "not_reviewed") for h, r in c["per_device"].items()):
                 continue
             per = {}
@@ -7198,7 +7205,11 @@ class AssessTab(ttk.Frame):
                    if needle else "No results match this filter." if not f.startswith("Needs") else
                    f"{gid} is done. Next: choose {more[0]} in the Group box above; it still needs decisions." if more else
                    (f"The tool checked {len(res['controls']) - not_auto} of {len(res['controls'])}. " if not_auto else "") +
-                   ("Nothing needs your decision. " + ("Next: step 4, write the checklist." if not self.is_written() else
+                   ("Nothing needs your decision. " + ("Next: click 'Re-run now' above, these results may be out of date."
+                                                       if self.stale_bar.winfo_manager() else
+                                                       "Next: step 4, write the checklist." if not self.is_written() else
+                                                       "NOT everything was written: see the line below." if "(NOT written" in
+                                                       self.where.get((self.app.run["id"], gid), ["", ""])[1] else
                                                        "The checklist is written: click 'Open folder' below."
                                                        + (" Finish the rest in STIG Viewer." if not_auto else ""))) + "\n" +
                    ("The rest has no rule: turn on more rules (3 Rules), or choose Show: Not automated (no rule) and set them by hand.\n"
@@ -7278,7 +7289,15 @@ class AssessTab(ttk.Frame):
         there = lambda gid, k: k in results.get(gid, {}).get("controls", {})
         self.pending = {x: v for x, v in self.pending.items() if there(*x)}  # not of a group or check that is gone
         self.several = {x: v for x, v in self.several.items() if any(there(x[0], k) for k in x[1])}
-        return len(self.pending) + len(self.several)
+        return len(self.not_applied())
+
+    def typed_elsewhere(self, key):
+        """[(final or None, comment)] typed for this check - alone or together with others - and not applied, other than
+        what stands in the boxes for the selection on screen."""
+        gid = self.group_var.get()
+        return ([self.pending[gid, key][:2]] if (gid, key) in self.pending and self.shown != (gid, key) else []) + [
+            (None if v[0] == self.KEEP else v[0], v[1]) for x, v in self.several.items()
+            if x[0] == gid and key in x[1] and x != self.many]
 
     def unapplied_names(self):
         ids = sorted({k.split("|")[-1] for _, k in self.not_applied()})
@@ -7295,7 +7314,7 @@ class AssessTab(ttk.Frame):
         labels = [STATUS_LABELS[s] for s in STATUSES] + [assess.NOT_AUTOMATED]
         self.final_box["values"] = [self.KEEP] + labels if len(sel) > 1 else labels
         before, self.many = self.many, (self.group_var.get(), frozenset(self.selected_keys())) if len(sel) > 1 else None
-        if before and self.many and before[0] == self.many[0] and before in self.several and (
+        if before and self.many and before[0] == self.many[0] and before in self.several and self.many not in self.several and (
                 before[1] < self.many[1] or before[1] > self.many[1]):
             self.several[self.many] = self.several.pop(before)  # rows were added to the selection, or taken out
         self.shown = (self.group_var.get(), self.selected_keys()[0]) if len(sel) == 1 else None
@@ -7349,7 +7368,7 @@ class AssessTab(ttk.Frame):
             failing = [(h, r) for h, r in c["per_device"].items() if r["status"] in ("open", "not_reviewed")]
             looked_for = self.res_search.get().strip().upper()
             if looked_for:  # the device in the Find box first
-                failing.sort(key=lambda x: looked_for not in x[0].upper())
+                failing.sort(key=lambda x: (looked_for != x[0].upper(), looked_for not in x[0].upper()))
             for h, r in failing[:5]:
                 lines += [(f"{h}: {assess.label(r['status'])}", "device", STATUS_ROW[r["status"]]),
                           (self.short_reason(r), "why")]
@@ -7377,6 +7396,9 @@ class AssessTab(ttk.Frame):
         text_set(self.comment, comment)
         if self.shown in self.pending:
             self.hint(text="Changed but not applied yet - click Apply to keep it.", foreground=BAD)
+        elif self.typed_elsewhere(self.shown[1]):
+            self.hint(text="You typed something for this and other results together and did not apply it. Select the same "
+                           "results again to see it (Show: Typed but not applied).", foreground=BAD)
         elif assess.needs_decision(c) and not self.crowded():
             self.hint(text="Agree? Say why, then Apply. If not, pick another result first.", foreground=MUTED)
 
@@ -7545,17 +7567,19 @@ class AssessTab(ttk.Frame):
     def fingerprint(self, gid):
         """Changes when anything that goes into this group's checklists changes."""
         return zlib.crc32(repr(sorted((k, c["final"], c.get("reviewer_comment") or "", c.get("details") or "") for k, c in
-                                      self.app.run["results"][gid]["controls"].items())).encode())
+                                      self.app.run["results"][gid]["controls"].items())
+                               + sorted(k for k, c in self.app.run["results"][gid]["controls"].items()  # (marks the folder)
+                                        if assess.review_reasons(c))).encode())
 
     def leave_run_ok(self):
-        """Before another run replaces this one: warn about review changes that were never applied."""
+        """Before another run replaces this one: warn about review changes that were never applied. (They are dropped
+        when the other run is there, see forget: until then this one stays.)"""
         self.remember_unapplied()
         if self.unapplied_count() and not messagebox.askyesno(
                 "Changes not applied", f"{self.unapplied_count()} result(s) in the current run have a final result or "
                                        "comment you changed but did not Apply: " + self.unapplied_names()
                                        + ". They will be lost.\n\nContinue?", icon="warning", default="no"):
             return False
-        self.forget()
         return True
 
     def open_run(self):
@@ -7576,9 +7600,11 @@ class AssessTab(ttk.Frame):
             try:
                 with busy(self):
                     mtime = path.stat().st_mtime
-                    self.app.set_run(store.load_run(path), mtime)
+                    run = store.load_run(path)
             except OSError as e:
                 return messagebox.showerror("Open run", str(e))
+            self.forget()
+            self.app.set_run(run, mtime)
             self.refresh()
 
     def reevaluate(self):
@@ -7661,14 +7687,17 @@ class AssessTab(ttk.Frame):
             self.after_idle(self.comment.focus_set)
             return messagebox.showerror("Reason needed", "Type a few words in 'Reviewer comment', then click Apply.\n\nFor example: "
                                                          "\"Banner is missing. Will be fixed, ticket 1234.\"")
-        if len(sel) == 1 and assess.comment_misfit(sel[0]) and comment == (sel[0].get("reviewer_comment") or "").strip() \
+        if len(sel) == 1 and assess.comment_misfit(sel[0]) not in (None, picks[keys[0]][0]) and comment == (sel[0].get("reviewer_comment") or "").strip() \
                 and not self.misfit_ok(sel):
             return
         typed = {k: self.pending.get((self.group_var.get(), k), (None, ""))[1] for k in keys}
         other = [c for k, c in zip(keys, sel) if len(sel) > 1 and (
             (c.get("reviewer_comment") or "").strip() not in ("", comment) or typed[k] not in ("", comment))]
+        lost = [c for k, c in zip(keys, sel) if len(sel) > 1 and c not in other and any(
+            f not in (None, label) or text not in ("", comment, (c.get("reviewer_comment") or "").strip())
+            for f, text in self.typed_elsewhere(k))]
         changed = [c for (final, _), c in zip(picks.values(), sel) if final != c["final"]]
-        if len(sel) > 1 and (changed or other):
+        if len(sel) > 1 and (changed or other or lost):
             was_open = sum(1 for c in changed if c["final"] == "open")
             never = sum(1 for c in changed if not c["rule_id"])
             hidden = sum(1 for c in changed if c["final"] != "open" and label != STATUS_LABELS["open"]
@@ -7679,6 +7708,8 @@ class AssessTab(ttk.Frame):
                      + (f" {never} were never checked by the tool." if never else "")] if changed else []) + \
                    ([f"{len(other)} already have a different reviewer comment "
                      f"({', '.join(c['vuln_id'] for c in other[:6])}). It will be replaced."] if other else []) + \
+                   ([f"For {len(lost)} you typed or picked something else and did not Apply it "
+                     f"({', '.join(c['vuln_id'] for c in lost[:6])}). That is thrown away."] if lost else []) + \
                    [f"All {len(sel)} get the same comment: \"{comment[:200]}\"" if comment else ""]
             if not messagebox.askyesno("Several results at once", "\n\n".join(x for x in told if x) + "\n\nGo on?",
                                        icon="warning", default="no", parent=self):
@@ -7695,11 +7726,10 @@ class AssessTab(ttk.Frame):
 
     def confirm_own(self, keys, sel):
         """Several results, nothing typed and nothing picked: confirm each one with the comment it has already."""
-        gid = self.group_var.get()
-        typed = [c["vuln_id"] for k, c in zip(keys, sel) if (gid, k) in self.pending]
+        typed = [c["vuln_id"] for k, c in zip(keys, sel) if self.typed_elsewhere(k)]
         if typed:
             return messagebox.showerror("Not applied yet", f"You typed something for {', '.join(typed[:6])}{'...' if len(typed) > 6 else ''} "
-                                        "and did not Apply it. Select each of them by itself and Apply or clear it first.")
+                                        "and did not Apply it. Apply or clear that first (Show: Typed but not applied).")
         own = {k: (c.get("reviewer_comment") or "").strip() for k, c in zip(keys, sel)}
         none = [c["vuln_id"] for k, c in zip(keys, sel) if not own[k]]
         if none:
@@ -7753,8 +7783,12 @@ class AssessTab(ttk.Frame):
             self.show_results()
         for k, (_, _, token) in old.items():
             self.tokens[gid, k] = token
-        if self.save_picks({k: v[0] for k, v in old.items()}, stay=True, undo=True):
-            self.last_apply = None
+        try:
+            if self.save_picks({k: v[0] for k, v in old.items()}, stay=True, undo=True):
+                self.last_apply = None
+        finally:
+            if not (self.shown or self.many):  # not saved: the boxes belong to the selected result again
+                self.show_detail()
 
     def reset(self):
         if not self.selected():
@@ -7762,7 +7796,7 @@ class AssessTab(ttk.Frame):
         self.remember_unapplied()
         self.remember_several()
         gone = sum(1 for c in self.selected() if assess.has_decision(c))
-        typed = self.many in self.several or any((self.group_var.get(), k) in self.pending for k in self.selected_keys())
+        typed = any((self.group_var.get(), k) in self.not_applied() for k in self.selected_keys())
         if (gone or typed) and not messagebox.askyesno("Remove my decision", (
                 f"Remove the comment and decision from {gone} result(s)?" if gone else "Throw away what you typed?")
                 + ("\n\nWhat you typed and did not Apply is thrown away too." if gone and typed else ""), icon="warning", default="no", parent=self):
@@ -7808,13 +7842,21 @@ class AssessTab(ttk.Frame):
             if not undo:  # (what was typed since is not what is taken back)
                 self.pending.pop((gid, key), None)
             self.tokens.pop((gid, key), None)
-        self.several.pop(self.many, None)
+        if not undo:
+            self.several.pop(self.many, None)
         for gid2, keys in list(self.several):  # each of them was applied by itself since
             if gid2 == gid and keys & set(picks) and not undo:
                 left = frozenset(keys - set(picks))
                 value = self.several.pop((gid2, keys))
-                if left:
-                    self.several[gid2, left] = value
+                if len(left) > 1:
+                    self.several.setdefault((gid2, left), value)
+                elif left:  # one result: its text is shown when it is selected by itself
+                    one, = left
+                    final, text, then = self.pending.get((gid2, one), (None, "", value[2].get(one)))
+                    if text == (controls.get(one, {}).get("reviewer_comment") or "").strip():
+                        text = ""  # (only a result was picked for it alone)
+                    self.pending[gid2, one] = (final or (None if value[0] == self.KEEP else value[0]),
+                                               "\n".join(dict.fromkeys(x for x in (text, value[1]) if x)), then)
         self.shown, self.many = None, None
         # On to the next result: the first one after the last that was applied
         after = order[max((order.index(k) for k in picks if k in order), default=-1) + 1:]
@@ -7932,7 +7974,7 @@ class AssessTab(ttk.Frame):
                                    + ("" if n else f"\n\nBy continuing, {reviewer} confirms these results were reviewed."),
                                    **({"icon": "warning", "default": "no"} if stop else {})):
             return
-        report, folders, failed = [], [], []
+        report, folders, failed, unfinished = [], [], [], []
         with busy(self):
             for gid in groups:
                 try:
@@ -7943,6 +7985,7 @@ class AssessTab(ttk.Frame):
                     continue
                 report += msgs + [""]
                 folders.append(folder)
+                unfinished += [gid] if folder.name.endswith("_REVIEW_REQUIRED") else []
                 self.wrote.pop((run["id"], gid), None)
                 self.wrote[run["id"], gid] = (self.fingerprint(gid), ok and not folder.name.endswith("_REVIEW_REQUIRED"))
         store.save_my_view({"wrote": [[*key, *value] for key, value in list(self.wrote.items())[-100:]]})
@@ -7959,10 +8002,11 @@ class AssessTab(ttk.Frame):
         text = (f"Last written {store.now()[:16].replace('T', ' ')}: {len(files)} checklist(s)"
                 + (f" (NOT written: {', '.join([x.split(':')[0] for x in failed][:3] + missing[:3])})" if missing or failed else "") + " in "
                 + (folders[0].name if len(folders) == 1 else f"{len(folders)} folders under {where}")
-                + ("  - not finished" if review else ""))
+                + (("  - not finished" + (f": {', '.join(unfinished[:5])}" if len(folders) > 1 else "")) if review else ""))
+        lacks = {g for g in groups if any(fmt not in store.templates_for(s) for s in assess.find_group(self.app.groups_db, g)["stigs"])}
         for gid in groups:
             if (run["id"], gid) in self.wrote and not any(x.startswith(f"{gid}: ") for x in failed):
-                self.where[run["id"], gid] = [str(where), text, "warn" if missing or review or failed else "good"]
+                self.where[run["id"], gid] = [str(where), text, "warn" if gid in unfinished or gid in lacks or failed else "good"]
         store.save_my_view({"wrote_where": [[*key, *value] for key, value in list(self.where.items())[-100:]]})
         self.show_results()  # with the 'Last written' line
         if not (missing or review or failed):
