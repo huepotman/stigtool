@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 
 import checklist
+import collect
 import redact
 import rules as engine
 
@@ -355,13 +356,7 @@ def write_lock(name):
 
 def read_text(path):
     """Read a text export whose encoding is not guaranteed (SolarWinds output)."""
-    raw = Path(path).read_bytes()
-    for enc in ("utf-8-sig", "cp1252"):
-        try:
-            return raw.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", errors="replace")
+    return collect.decode_text(Path(path).read_bytes())
 
 
 def sha256_file(path):

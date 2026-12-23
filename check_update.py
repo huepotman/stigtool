@@ -9,6 +9,7 @@ Only reads: it works on a temporary copy, so the install it checks is never chan
 group and checklist can be read, whether all saved tests still give the expected result, and which results of the
 newest assessment run would come out differently. The report is shown and saved as update_check.txt next to this file.
 """
+import contextlib
 import shutil
 import sys
 import tempfile
@@ -183,6 +184,10 @@ def main(args):
         copy_for_check(data, store.paths.data)
         text = "\n".join(check(data)) + "\n"
     finally:
+        for f in [temp, *temp.rglob("*")]:  # a copy of a read-only file or folder is read-only too, and would stay
+            with contextlib.suppress(OSError):
+                if not f.is_symlink():
+                    f.chmod(0o700)
         shutil.rmtree(temp, ignore_errors=True)
     print(text)
     try:

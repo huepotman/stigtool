@@ -74,7 +74,9 @@ def review_reasons(c):
                    + (f" (by {before['by']})" if before.get("by") else "") + ". "
                    + (f"The tool found {then} then and finds {now} now: does the comment still fit?" if then != now else
                       f"Same result now, but not on the same devices. New: {', '.join(more[:6])}{'...' if len(more) > 6 else ''}." if more
-                      else "Nothing new fails now."))
+                      else "Nothing new fails now.")
+                   + (" DISA changed the check text since then." if (before.get("check_hash") or c.get("check_hash"))
+                      != c.get("check_hash") else ""))
     elif c.get("recheck"):
         out.append("The recommended result, which devices fail, or the STIG's check text changed after the reviewer "
                    "decided this.")
@@ -424,10 +426,12 @@ def carry_decisions(old_run, run):
             c.update(reviewer_comment=prev.get("reviewer_comment", ""), recheck=True,
                      final=prev["final"] if same else c["recommended"],
                      reviewer_changed=bool(same and prev.get("reviewer_changed")))
-            earlier = (prev.get("decided") or {}).get("before") if prev.get("recheck") else None  # (never confirmed there)
-            c["decided"] = {"recommended": c["recommended"], "final": c["final"], "before": earlier or {
+            # Not confirmed there either: the comment was written for what was found when it was decided, not for prev
+            then = (prev.get("decided") or {}) if prev.get("recheck") else {}
+            c["decided"] = {"recommended": c["recommended"], "final": c["final"], "before": then.get("before") or {
                 "run": old_run.get("id"), "final": prev["final"], "recommended": prev["recommended"],
-                "by": prev.get("decided_by"), "devices": store.decision_basis(prev)["devices"]}}
+                "by": prev.get("decided_by"), **store.decision_basis(prev),
+                **{f: then[f] for f in ("final", "recommended", "check_hash", "devices") if f in then}}}
             n += 1
     return n
 
@@ -501,9 +505,7 @@ def evaluate_run(run, groups_db, rules_db, index, progress=None):
             prev = old_controls.get(k) or kept.get(gid, {}).get(k) or {}
             if not prev and (stig_id, control["rule_ver"]) in reissued:  # the same check under a new Vuln ID
                 prev = {**reissued[stig_id, control["rule_ver"]], "recheck": True, "token": None}
-            if (prev.get("decided") and "devices" not in prev["decided"]
-                    and prev.get("per_device")):  # decided with an older version of the tool
-                prev = {**prev, "decided": {**prev["decided"], "devices": store.decision_basis(prev)["devices"]}}
+            prev = _with_basis(prev)
             rec["reviewer_comment"] = prev.get("reviewer_comment", "")
             for f in ("decided", "decided_by", "decided_at", "token"):
                 if prev.get(f):
@@ -541,7 +543,18 @@ def evaluate_run(run, groups_db, rules_db, index, progress=None):
     return run
 
 
+def _with_basis(c):
+    """An evaluated check whose decision was saved by an older version of the tool, which did not write down what it was
+    based on (or not which devices failed): that is what this evaluation says."""
+    decided = c.get("decided") or {}
+    if not has_decision(c) or not c.get("per_device") or "devices" in decided:
+        return c
+    return {**c, "decided": {"recommended": c["recommended"], "final": c["final"], **decided,
+                             "devices": store.decision_basis(c)["devices"]}}
+
+
 def _only_decision(c):
+    c = _with_basis(c)
     return {"recommended": c.get("recommended"), "stig_id": c.get("stig_id"), "rule_ver": c.get("rule_ver"), **{f: c[f] for f in store.DECISION_FIELDS if f in c}}
 
 
@@ -952,7 +965,7 @@ def _exceptions_report(run, group_id):
         out.append(f"  {c['title']}")
         out += [f"  CONFIRM AGAIN: {w}" for w in why]
         if c.get("reviewer_comment"):
-            out.append(f"  Reviewer comment: {c.get('reviewer_comment', '')}")
+            out.append(f"  Reviewer comment: {redact(c['reviewer_comment'])}")
         for host, r in c["per_device"].items():
             if r["status"] != "not_a_finding":
                 out.append(f"  {host}: {label(r['status'])}")
@@ -1030,7 +1043,7 @@ def _register(run, group_id, reviewer):
                    f"{result_label(c, 'recommended'):<17}{result_label(c):<17}{'yes' if c['reviewer_changed'] else ''}")
         if c.get("reviewer_comment"):
             by = f" ({c['decided_by']}, {c.get('decided_at', '')})" if c.get("decided_by") else ""
-            out.append(f"{'':<34}rationale{by}: {c['reviewer_comment']}")
+            out.append(f"{'':<34}rationale{by}: {redact(c['reviewer_comment'])}")
     return out
 
 

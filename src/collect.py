@@ -321,6 +321,22 @@ def parse_output(text, expected_commands=None):
     return {"devices": devices, "warnings": warnings, "job_lines": job_lines}
 
 
+def decode_text(raw):
+    """The text of a file whose encoding is not guaranteed. UTF-16 (Notepad's 'Unicode', PowerShell's '>') comes first:
+    read as anything else it does not fail, but the first device is lost and every line is followed by a blank one."""
+    zeros = raw[:4000].count(b"\0"), raw[:4000][1::2].count(b"\0")  # (all of them, those behind a letter)
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    if zeros[0] > len(raw[:4000]) // 4:  # the same without its mark
+        return raw.decode("utf-16-le" if zeros[1] * 2 > zeros[0] else "utf-16-be", errors="replace")
+    for enc in ("utf-8-sig", "cp1252"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def wrong_file(path):
     """Why this can not be SolarWinds output, in plain words, or ''."""
     with open(path, "rb") as f:
@@ -331,7 +347,7 @@ def wrong_file(path):
         return "this is a Word, Excel or zip file. Save the output as plain text (.txt)."
     if start[:4] == b"%PDF":
         return "this is a PDF file. Save the output as plain text (.txt)."
-    text = start.decode("utf-8", "ignore").lstrip("\ufeff \r\n")
+    text = (decode_text(start) if b"\0" in start else start.decode("utf-8", "ignore")).lstrip("\ufeff \r\n")
     if text.startswith("!") and "! script_id:" in text and not re.search(r"^\S+ \(\d+\.\d+\.\d+\.\d+\)", text, re.M):
         return "this is the collection script itself, not its output. Run it in SolarWinds first, then save the results."
     return ""
